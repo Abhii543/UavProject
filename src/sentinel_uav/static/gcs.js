@@ -10,9 +10,9 @@ const pollMs = 1000;
 const freshMs = 15000;
 const liveWindowMs = 60000;
 const chartMetrics = [
-  ["altitude_home_m", "Altitude above home", "#67e5ed", " m", "y", ["GLOBAL_POSITION_INT"]],
-  ["battery_remaining_pct", "Battery remaining", "#ffd17e", "%", "y2", ["SYS_STATUS", "BATTERY_STATUS"]],
-  ["armed", "Armed state", "#67e5ed", "", "y3", ["HEARTBEAT"]]
+  ["altitude_home_m", "Altitude above home", "#cbe86a", " m", "y", ["GLOBAL_POSITION_INT"]],
+  ["battery_remaining_pct", "Battery remaining", "#f3b47e", "%", "y2", ["SYS_STATUS", "BATTERY_STATUS"]],
+  ["armed", "Armed state", "#cbe86a", "", "y3", ["HEARTBEAT"]]
 ];
 const historyPage = page === "/history";
 const telemetryPage = page === "/" || historyPage;
@@ -244,10 +244,10 @@ function plotChart(plot, traces, revision, range) {
   const altitude = traces.some((trace) => trace.yaxis === "y");
   return window.Plotly.react(plot, traces, {
     paper_bgcolor: "transparent", plot_bgcolor: "transparent",
-    font: {color: "#a3b5c9", family: "Segoe UI, sans-serif", size: 11},
+    font: {color: "#e4e4e4", family: "Inter, system-ui, sans-serif", size: 11},
     margin: {l: 45, r: 42, t: 27, b: 47},
-    xaxis: {title: {text: "Observation time · UTC"}, type: "date", gridcolor: "#27394e", range},
-    yaxis: {visible: altitude, ticksuffix: " m", gridcolor: "#27394e", zeroline: false,
+    xaxis: {title: {text: "Observation time · UTC"}, type: "date", gridcolor: "#454741", range},
+    yaxis: {visible: altitude, ticksuffix: " m", gridcolor: "#454741", zeroline: false,
       fixedrange: true, rangemode: "tozero", autorangeoptions: {include: 1}},
     yaxis2: {ticksuffix: "%", ...(altitude ? {overlaying: "y"} : {}),
       side: "right", showgrid: false, zeroline: false,
@@ -368,7 +368,8 @@ function resetChart() {
 
 function resetOverview(connection, explanation) {
   for (const id of ["freshness", "source", "received", "altitude", "battery", "coordinates", "mode", "armed",
-    "authentication", "transport", "profile", "run", "battery-warning"]) text(id, dash);
+    "authentication", "transport", "profile", "run"]) text(id, dash);
+  byId("battery-warning").hidden = true;
   text("connection", connection, connection === "Loading…" ? "" : "warning");
   chartMessage(explanation);
   resetChart();
@@ -446,6 +447,7 @@ async function overview(id, signal) {
     ? power.battery_voltage_v : undefined;
   const batteryView = batteryPresentation(battery, batteryFreshness, voltage);
   text("battery", batteryView.pct, batteryView.tone);
+  byId("battery-warning").hidden = !batteryView.label;
   text("battery-warning", batteryView.label, batteryView.tone);
   text("coordinates", metricFreshness(position, "lat_deg") === "fresh" && metricFreshness(position, "lon_deg") === "fresh"
     ? position.lat_deg.toFixed(5) + " / " + position.lon_deg.toFixed(5) : dash);
@@ -662,7 +664,8 @@ async function refresh() {
       if (chartView) {
         text("connection", "Unknown", "warning");
         text("freshness", "Unavailable", "warning");
-        for (const id of ["altitude", "battery", "battery-warning", "coordinates", "mode", "armed"]) text(id, dash);
+        for (const id of ["altitude", "battery", "coordinates", "mode", "armed"]) text(id, dash);
+        byId("battery-warning").hidden = true;
       } else {
         resetOverview("Unknown", "Telemetry could not be refreshed.");
       }

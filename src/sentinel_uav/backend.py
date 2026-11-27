@@ -249,7 +249,7 @@ def create_app(
         plotly_styles = " 'unsafe-inline'" if role and page in {"/", "/history"} else ""
         response.headers["Content-Security-Policy"] = (
             f"default-src 'none'; script-src 'self'; style-src 'self'{plotly_styles}; "
-            "connect-src 'self'; img-src data:; "
+            "connect-src 'self'; img-src 'self' data:; font-src 'self'; "
             "form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
         )
         return response

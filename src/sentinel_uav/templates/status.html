@@ -1,3 +1,7 @@
+{% macro brand() -%}
+<span class="brand-mark" aria-hidden="true"><span></span></span>
+<span class="brand-name">Sentinel UAV<small>Ground control station</small></span>
+{%- endmacro %}
 {% macro chart_controls(overview) %}
 <div class="form-row">
   {% if overview %}<label>Run<select id="chart-run"><option value="">Current run</option></select></label>{% endif %}
@@ -27,15 +31,20 @@
 <body data-page="{{ page }}" data-role="{{ role }}">
 {% if not role %}
 <main class="login-shell">
+  <header class="login-masthead">
+    <div class="brand">{{ brand() }}</div>
+  </header>
+  <section class="login-story" aria-labelledby="login-story-title">
+    <h2 id="login-story-title">Flight data.<br><span>In focus.</span></h2>
+    <p>Monitor simulated flight, review recorded observations, and verify telemetry provenance.</p>
+  </section>
   <section class="login-card panel" aria-labelledby="login-title">
-    <div class="brand"><span class="brand-mark" aria-hidden="true">◈</span><div>SENTINEL UAV<small>GROUND CONTROL STATION</small></div></div>
-    <div class="eyebrow">LOCAL SIMULATION</div>
     <h1 id="login-title">Sign in</h1>
-    <p class="muted">Access the receive-only ground control station.</p>
+    <p class="muted">Use your local ground control account.</p>
     <form id="login" method="post" class="stack">
-      <label>Username<input name="username" autocomplete="username" maxlength="64" required></label>
+      <label>Username<input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="64" required></label>
       <label>Password<input name="password" type="password" autocomplete="current-password" maxlength="256" required></label>
-      <button class="primary" type="submit">Sign in</button>
+      <button class="primary login-submit" type="submit">Sign in <span aria-hidden="true">↗</span></button>
     </form>
     <p class="feedback" id="feedback" role="status"></p>
   </section>
@@ -44,7 +53,7 @@
 <a class="skip" href="#main">Skip to content</a>
 <div class="shell">
   <aside class="rail">
-    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">◈</span><div>SENTINEL UAV<small>GROUND CONTROL STATION</small></div></a>
+    <a class="brand" href="/">{{ brand() }}</a>
     <nav aria-label="Main navigation">
       {% for path, glyph, name in [('/', '◫', 'Overview'), ('/history', '⌁', 'Telemetry history'), ('/security', '◇', 'Security'), ('/administration', '≡', 'Administration')] %}
       {% if path in ['/', '/history'] or (path == '/security' and role != 'viewer') or (path == '/administration' and role == 'administrator') %}
@@ -60,7 +69,7 @@
       <button id="logout" data-csrf="{{ csrf }}" type="button">Sign out</button>
     </header>
     <main id="main">
-      <div class="page-head">
+      <div class="page-head{% if page == '/' %} page-head--flight{% endif %}">
         <div>
           {% if page == '/' %}
           <div class="eyebrow">FLIGHT MONITOR</div><h1>Overview</h1><p>Track flight telemetry and verify its provenance.</p>
@@ -95,7 +104,7 @@
       <section class="metrics" aria-label="Flight telemetry">
         {% for id, label, unit in [('altitude', 'Altitude', 'Above home · m'), ('battery', 'Battery', 'Remaining · %'), ('coordinates', 'Coordinates', 'Latitude / longitude'), ('mode', 'Flight mode', 'Heartbeat'), ('armed', 'Armed status', 'Heartbeat')] %}
         <article class="panel metric"><h2>{{ label }}</h2><strong id="{{ id }}">—</strong><span>{{ unit }}</span>
-          {% if id == 'battery' %}<span id="battery-warning" class="pill" data-tone="neutral" role="status">—</span>{% endif %}</article>
+          {% if id == 'battery' %}<span id="battery-warning" class="pill" role="status" hidden></span>{% endif %}</article>
         {% endfor %}
       </section>
       <div class="overview-grid">
