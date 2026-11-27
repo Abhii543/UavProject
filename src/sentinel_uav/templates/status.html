@@ -85,7 +85,10 @@
       </section>
       <div class="overview-grid">
         <section class="panel section chart-panel">
-          <h2>Telemetry trends</h2><p class="muted">Recent observations from the selected run</p>
+          <div class="section-head">
+            <div><h2>Telemetry trends</h2><p class="muted">Last 60 seconds of observations</p></div>
+            <button id="chart-follow" type="button" disabled>Follow live</button>
+          </div>
           <p id="chart-state" role="status">Waiting for telemetry…</p>
           <div id="chart" aria-label="Altitude and battery over observation time" hidden></div>
         </section>

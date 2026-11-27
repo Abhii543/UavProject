@@ -319,8 +319,12 @@ def create_app(
         )
 
     @app.get("/api/uavs/{uav_id}/telemetry/snapshot")
-    async def snapshot(token: _Session, uav_id: str) -> dict[str, object]:
-        data = await call(lambda service: service.telemetry_snapshot(token, uav_id))
+    async def snapshot(
+        token: _Session, uav_id: str, after_id: _OFFSET = 0
+    ) -> dict[str, object]:
+        data = await call(
+            lambda service: service.telemetry_snapshot(token, uav_id, after_id=after_id)
+        )
         run_id = data["run_id"]
         connected = (
             isinstance(run_id, str)

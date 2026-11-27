@@ -6,12 +6,17 @@ const uav = byId("uav");
 const logout = byId("logout");
 const dash = "—";
 const pageSize = 50;
-const pollMs = 5000;
+const pollMs = 1000;
 const freshMs = 15000;
+const liveWindowMs = 60000;
+const chartMetrics = [
+  ["altitude_home_m", "Altitude above home", "#67e5ed", " m", "y"],
+  ["battery_remaining_pct", "Battery remaining", "#ffd17e", "%", "y2"]
+];
 let offset = 0;
 let pending;
-let plottedRun;
-let plottedAt = 0;
+let liveChart;
+let liveControlsBound = false;
 let historyFilters = {};
 let incidentScope = "";
 
@@ -132,32 +137,45 @@ function chartMessage(message) {
   text("chart-state", message);
 }
 
+function plotTime(timestamp) {
+  return timestamp.replace("T", " ").replace(/Z$/, "");
+}
+
+function chartTrace(rows, [field, name, color, suffix, axis], runLabel = "") {
+  const samples = rows.filter((row) => Number.isFinite(row[field]))
+    .sort((a, b) => Date.parse(a.received_at_utc) - Date.parse(b.received_at_utc) || a.id - b.id);
+  return {
+    type: "scatter", mode: "lines+markers", name: name + runLabel,
+    x: samples.map((row) => plotTime(row.received_at_utc)),
+    y: samples.map((row) => row[field]),
+    yaxis: axis, line: {color, width: 2}, marker: {size: 5},
+    hovertemplate: "%{x} UTC<br>%{y:.1f}" + suffix + "<extra>%{fullData.name}</extra>"
+  };
+}
+
+function plotChart(plot, traces, revision, range) {
+  return window.Plotly.react(plot, traces, {
+    paper_bgcolor: "transparent", plot_bgcolor: "transparent",
+    font: {color: "#a3b5c9", family: "Segoe UI, sans-serif", size: 11},
+    margin: {l: 45, r: 42, t: 27, b: 47},
+    xaxis: {title: {text: "Observation time · UTC"}, type: "date", gridcolor: "#27394e", range},
+    yaxis: {ticksuffix: " m", gridcolor: "#27394e", zeroline: false},
+    yaxis2: {ticksuffix: "%", overlaying: "y", side: "right", showgrid: false, zeroline: false},
+    showlegend: true, legend: {orientation: "h", y: 1.15}, uirevision: revision
+  }, {responsive: true, displaylogo: false, modeBarButtonsToRemove: ["toImage", "lasso2d", "select2d"],
+    ...(range ? {doubleClick: "autosize"} : {})});
+}
+
 async function drawChart(rows, revision) {
   const plot = byId("chart");
-  const traces = [];
-  const metrics = [
-    ["altitude_home_m", "Altitude above home", "#67e5ed", " m", "y"],
-    ["battery_remaining_pct", "Battery remaining", "#ffd17e", "%", "y2"]
-  ];
   const runs = new Map();
   for (const row of rows) {
     if (!runs.has(row.run_id)) runs.set(row.run_id, []);
     runs.get(row.run_id).push(row);
   }
-  for (const run of runs.values()) {
-    for (const [field, name, color, suffix, axis] of metrics) {
-      const samples = run.filter((row) => Number.isFinite(row[field]))
-        .sort((a, b) => Date.parse(a.received_at_utc) - Date.parse(b.received_at_utc));
-      if (!samples.length) continue;
-      traces.push({
-        type: "scatter", mode: "lines+markers", name: runs.size === 1 ? name : name + " · " + run[0].run_id.slice(0, 8),
-        x: samples.map((row) => row.received_at_utc.replace("T", " ").replace(/Z$/, "")),
-        y: samples.map((row) => row[field]),
-        yaxis: axis, line: {color, width: 2}, marker: {size: 5},
-        hovertemplate: "%{x} UTC<br>%{y:.1f}" + suffix + "<extra>%{fullData.name}</extra>"
-      });
-    }
-  }
+  const traces = [...runs].flatMap(([run, samples]) => chartMetrics.map((metric) =>
+    chartTrace(samples, metric, runs.size === 1 ? "" : " · " + run.slice(0, 8))
+  )).filter((trace) => trace.x.length);
   if (!traces.length) {
     chartMessage("No altitude or battery samples in these observations.");
     return;
@@ -169,16 +187,64 @@ async function drawChart(rows, revision) {
   plot.hidden = false;
   byId("chart-state").hidden = true;
   try {
-    await window.Plotly.react(plot, traces, {
-      paper_bgcolor: "transparent", plot_bgcolor: "transparent",
-      font: {color: "#a3b5c9", family: "Segoe UI, sans-serif", size: 11},
-      margin: {l: 45, r: 42, t: 27, b: 47},
-      xaxis: {title: {text: "Observation time · UTC"}, type: "date", gridcolor: "#27394e"},
-      yaxis: {ticksuffix: " m", gridcolor: "#27394e", zeroline: false},
-      yaxis2: {ticksuffix: "%", overlaying: "y", side: "right", showgrid: false, zeroline: false},
-      showlegend: true, legend: {orientation: "h", y: 1.15}, uirevision: revision
-    }, {responsive: true, displaylogo: false, modeBarButtonsToRemove: ["toImage", "lasso2d", "select2d"]});
+    await plotChart(plot, traces, revision);
   } catch {
+    chartMessage("Unable to render telemetry chart.");
+  }
+}
+
+async function drawLiveChart({run_id: run, latest, chart_samples, sampled_at_ms}, signal) {
+  if (liveChart?.run !== run) {
+    liveChart = {run, samples: new Map(), afterId: 0, follow: true, plotted: false};
+    byId("chart-follow").disabled = true;
+  }
+  const chart = liveChart;
+  const cutoff = sampled_at_ms - liveWindowMs;
+  chart.afterId = latest.id;
+  let changed = false;
+  for (const row of chart_samples) {
+    if (chart.samples.has(row.id)) continue;
+    chart.samples.set(row.id, row);
+    changed = true;
+  }
+  for (const [id, row] of chart.samples) {
+    if (Date.parse(row.received_at_utc) >= cutoff) continue;
+    chart.samples.delete(id);
+    changed = true;
+  }
+  const empty = "No altitude or battery samples in the last 60 seconds.";
+  if (!chart.samples.size && (!chart.plotted || !changed)) return chartMessage(empty);
+  if (!window.Plotly) return chartMessage("Chart library unavailable.");
+
+  const plot = byId("chart");
+  const range = [cutoff, sampled_at_ms].map((time) => plotTime(new Date(time).toISOString()));
+  const rows = [...chart.samples.values()];
+  try {
+    plot.hidden = false;
+    if (!chart.plotted) {
+      await plotChart(plot, chartMetrics.map((metric) => chartTrace(rows, metric)), run, range);
+      if (signal.aborted) return;
+      chart.plotted = true;
+      if (!liveControlsBound) {
+        plot.on("plotly_relayout", (event) => {
+          if (!liveChart) return;
+          if (event["xaxis.autorange"] === true) liveChart.follow = true;
+          else if ("xaxis.range[0]" in event || "xaxis.range" in event) liveChart.follow = false;
+          byId("chart-follow").disabled = liveChart.follow;
+        });
+        liveControlsBound = true;
+      }
+    } else if (changed || chart.follow) {
+      const traces = changed ? chartMetrics.map((metric) => chartTrace(rows, metric)) : [];
+      const data = changed ? {x: traces.map((trace) => trace.x), y: traces.map((trace) => trace.y)} : {};
+      await window.Plotly.update(plot, data, chart.follow ? {"xaxis.range": range, "xaxis.autorange": false} : {});
+    }
+    if (signal.aborted) return;
+    if (!chart.samples.size) return chartMessage(empty);
+    byId("chart-state").hidden = true;
+  } catch {
+    if (signal.aborted) return;
+    chart.plotted = false;
     chartMessage("Unable to render telemetry chart.");
   }
 }
@@ -188,7 +254,8 @@ function resetOverview(connection, explanation) {
     "authentication", "transport", "profile", "run"]) text(id, dash);
   text("connection", connection, connection === "Loading…" ? "" : "warning");
   chartMessage(explanation);
-  plottedRun = undefined;
+  liveChart = undefined;
+  byId("chart-follow").disabled = true;
 }
 
 async function overview(id, signal) {
@@ -197,7 +264,7 @@ async function overview(id, signal) {
   let snapshot;
   try {
     if (option.dataset.suspended !== "1") {
-      snapshot = await api(telemetryPath(id, "snapshot"), {signal});
+      snapshot = await api(url(telemetryPath(id, "snapshot"), {after_id: liveChart?.afterId}), {signal});
     }
   } catch (error) {
     if (error.status !== 403) throw error;
@@ -239,13 +306,12 @@ async function overview(id, signal) {
   text("transport", latest?.gateway_sequence != null ? "Accepted via TLS 1.3 mTLS" : "No committed mTLS observation");
   text("profile", latest?.profile);
   text("run", run);
-  if (!latest) return chartMessage("No observations in the selected UAV’s current run.");
-  if (run === plottedRun && Date.now() - plottedAt < 20000) return;
-  const rows = await api(url(telemetryPath(id, "history"), {run_id: run, limit: 150}), {signal});
-  if (signal.aborted) return;
-  await drawChart(rows, run);
-  plottedRun = run;
-  plottedAt = Date.now();
+  if (!latest) {
+    liveChart = undefined;
+    byId("chart-follow").disabled = true;
+    return chartMessage("No observations in the selected UAV’s current run.");
+  }
+  await drawLiveChart(snapshot, signal);
 }
 
 async function history(id, signal) {
@@ -381,15 +447,23 @@ async function admin(id, signal) {
 const loaders = {"/": overview, "/history": history, "/security": security, "/administration": admin};
 
 async function refresh() {
+  if (page === "/" && pending) {
+    pending.abort();
+    return;
+  }
   pending?.abort();
   const controller = new AbortController();
   pending = controller;
+  const timeout = page === "/" ? setTimeout(() => {
+    controller.abort(new DOMException("Telemetry request timed out.", "TimeoutError"));
+  }, 5000) : undefined;
   try {
     await loaders[page](uav.value, controller.signal);
+    controller.signal.throwIfAborted();
     if (page === "/" && byId("feedback").dataset.error === "true") feedback();
   } catch (error) {
-    if (controller.signal.aborted || error.name === "AbortError") return;
-    if (page === "/") resetOverview("Unavailable", "Telemetry could not be refreshed.");
+    if (controller.signal.aborted ? controller.signal.reason?.name !== "TimeoutError" : error.name === "AbortError") return;
+    if (page === "/") resetOverview("Disconnected", "Telemetry could not be refreshed.");
     if (page === "/history") {
       text("history", "Could not load observations.");
       chartMessage("Unable to load chart data.");
@@ -398,6 +472,7 @@ async function refresh() {
     if (page === "/administration") text("devices", "Could not load registry.");
     feedback(error.message, true);
   } finally {
+    clearTimeout(timeout);
     if (pending === controller) pending = undefined;
   }
 }
@@ -432,6 +507,11 @@ uav?.addEventListener("change", () => {
   if (page === "/") resetOverview("Loading…", "Loading telemetry…");
   if (page === "/security") byId("incident-form").hidden = true;
   refresh();
+});
+byId("chart-follow")?.addEventListener("click", (event) => {
+  if (!liveChart) return;
+  liveChart.follow = true;
+  event.currentTarget.disabled = true;
 });
 bindForm("filters", (data) => {
   historyFilters = {...data, run_id: data.run_id.trim()};

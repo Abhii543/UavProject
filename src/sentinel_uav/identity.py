@@ -223,8 +223,11 @@ class Identity:
                 )
             )
 
-    def telemetry_snapshot(self, token: str, uav_id: str) -> dict[str, object]:
+    def telemetry_snapshot(
+        self, token: str, uav_id: str, *, after_id: int = 0
+    ) -> dict[str, object]:
         with self._authorized(token, "live", uav_id):
+            now = datetime.now(UTC)
             run = self.db.execute(
                 """SELECT id, source, ended_at_utc FROM simulation_runs WHERE uav_id = ?
                    ORDER BY started_at_utc DESC, id DESC LIMIT 1""",
@@ -237,6 +240,8 @@ class Identity:
                     "latest": None,
                     "latest_age_ms": None,
                     "metrics": {},
+                    "sampled_at_ms": now.timestamp() * 1000,
+                    "chart_samples": [],
                 }
             samples = [
                 row
@@ -249,6 +254,25 @@ class Identity:
                 for row in self._observations(uav_id, run["id"], kind, 1, 0)
             ]
             latest = self._observations(uav_id, run["id"], None, 1, 0).fetchone()
+            chart_samples = _records(
+                self.db.execute(
+                    """SELECT * FROM (
+                           SELECT id, received_at_utc, altitude_home_m, battery_remaining_pct
+                           FROM telemetry_observations
+                           WHERE run_id = ? AND id > ?
+                           ORDER BY id DESC LIMIT ?
+                       )
+                       WHERE received_at_utc >= ?
+                         AND (altitude_home_m IS NOT NULL OR battery_remaining_pct IS NOT NULL)
+                       ORDER BY id""",
+                    (
+                        run["id"],
+                        after_id,
+                        MAX_HISTORY_LIMIT,
+                        _utc_string(now - timedelta(seconds=60)),
+                    ),
+                )
+            )
             return {
                 "run_id": run["id"],
                 "source": run["source"],
@@ -258,12 +282,13 @@ class Identity:
                     None
                     if latest is None
                     else (
-                        datetime.now(UTC)
-                        - datetime.fromisoformat(latest["received_at_utc"])
+                        now - datetime.fromisoformat(latest["received_at_utc"])
                     ).total_seconds()
                     * 1000
                 ),
                 "metrics": {row["message_type"]: dict(row) for row in samples},
+                "sampled_at_ms": now.timestamp() * 1000,
+                "chart_samples": chart_samples,
             }
 
     def devices(self, token: str, uav_id: str) -> list[dict[str, object]]:

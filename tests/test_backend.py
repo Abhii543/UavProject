@@ -1,7 +1,7 @@
 import socket
 import ssl
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from http.client import HTTPSConnection
 from pathlib import Path
 from threading import Thread
@@ -18,6 +18,7 @@ from sentinel_uav.secure.model import Record, Registration
 from sentinel_uav.secure.pki import initialize_lab
 from sentinel_uav.secure.store import open_secure_store, prepare_store
 from sentinel_uav.secure.wire import LineReader, decode_reply, encode_record
+from sentinel_uav.telemetry.store import _utc_string
 
 pytestmark = pytest.mark.api
 ORIGIN = "https://127.0.0.1:8443"
@@ -250,6 +251,74 @@ def test_backend_reads_gateway_commit_and_preserves_suspended_history(
     login(browser, "operator")
     assert browser.get("/api/uavs/copter/telemetry/latest").status_code == 403
     assert browser.get("/api/uavs/copter/telemetry/history").json() == [sample]
+
+
+def test_live_chart_window_and_cursor(browser: TestClient, lab: Path) -> None:
+    login(browser, "viewer")
+    run_id = str(uuid4())
+    channel, _ = connect_gateway(lab, browser.app.state.intake.port, run_id)
+    observed_at = datetime.now(UTC)
+    position = {
+        "message_type": "GLOBAL_POSITION_INT",
+        "mavlink_version": 2,
+        "frame_length": 40,
+        "lat_deg": 1.0,
+        "lon_deg": 2.0,
+        "altitude_home_m": 0.0,
+    }
+    with channel:
+        for sequence, sample in enumerate(
+            (
+                position,
+                {**position, "altitude_home_m": 10.0},
+                {
+                    "message_type": "SYS_STATUS",
+                    "mavlink_version": 2,
+                    "frame_length": 40,
+                    "battery_remaining_pct": 0,
+                },
+                {**position, "altitude_home_m": None},
+            ),
+            start=1,
+        ):
+            channel.sendall(
+                encode_record(Record(run_id, sequence, observed_at, sample=sample))
+            )
+            assert decode_reply(LineReader(channel).read())[:3] == (
+                "committed",
+                run_id,
+                sequence,
+            )
+        with open_database(lab) as db:
+            db.execute(
+                """UPDATE telemetry_observations SET received_at_utc = ?
+                   WHERE id = (SELECT min(id) FROM telemetry_observations)""",
+                (_utc_string(observed_at - timedelta(seconds=61)),),
+            )
+            db.commit()
+        path = "/api/uavs/copter/telemetry/snapshot"
+        snapshot = browser.get(path).json()
+        altitude, battery = snapshot["chart_samples"]
+        assert altitude["altitude_home_m"] == 10.0
+        assert altitude["battery_remaining_pct"] is None
+        assert battery["altitude_home_m"] is None
+        assert battery["battery_remaining_pct"] == 0
+        assert (
+            altitude["received_at_utc"]
+            == battery["received_at_utc"]
+            == _utc_string(observed_at)
+        )
+        assert snapshot["sampled_at_ms"] >= observed_at.timestamp() * 1000
+        assert browser.get(f"{path}?after_id={altitude['id']}").json()[
+            "chart_samples"
+        ] == [battery]
+        assert (
+            browser.get(f"{path}?after_id={snapshot['latest']['id']}").json()[
+                "chart_samples"
+            ]
+            == []
+        )
+        assert browser.get(f"{path}?after_id=-1").status_code == 422
 
 
 def test_real_https_and_intake_shutdown(lab: Path) -> None:

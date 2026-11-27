@@ -4,81 +4,43 @@ Start from the [README installation steps](../README.md#prerequisites-and-instal
 
 ## Signed SITL on Ubuntu WSL2
 
-Run the application commands from the delivery checkout in Ubuntu. Set the same absolute runtime path in every terminal. Use a fresh lab for first-time provisioning, or reuse an active, provisioned signed lab and go straight to service startup.
+In Ubuntu WSL2, open the updated application checkout. The launcher reuses `~/.local/state/sentinel-uav/handover-signed`, the pinned ArduPilot checkout, and its existing Python environment.
+
+### Start an existing signed lab
+
+From the application checkout, build the [SITL signing-clock patch](sitl-signing-clock.patch) once. The launcher checks the cached executable against its recorded checksum and requires a new build when the patch changes. The build restores the stock executable and source files.
 
 ```bash
-cd "$HOME/src/sentinel-uav" || exit 1
-state="$HOME/.local/state/sentinel-uav/handover-signed"
-ap="$HOME/src/ardupilot"
-test "$(git -C "$ap" rev-parse HEAD)" = 6034266b5abffd36fb4b89f0bf61fb6db8aed85d || exit 1
-test -x "$ap/build/sitl/bin/arducopter" || exit 1
-uv run --locked python -m sentinel_uav.secure admin init --runtime-dir "$state" --profile sitl-signed
+bash scripts/signed-sitl.sh build
 ```
 
-Complete the private Unix socket launch and the `admin provision-sitl` command in [section 2 of the signed SITL runbook](PHASE3_SITL.md#2-prepare-a-separate-lab-and-provision-the-simulator), using the path above in place of `phase3-demo`. The helper must report a verified signed heartbeat. Stop the provisioning simulator with Ctrl+C and retain its state. The runbook includes the Phase 3 experiment checks.
-
-For the stationary signed demo on WSL2, build the [SITL signing-clock patch](sitl-signing-clock.patch) once against the pinned ArduPilot revision. Simulated GPS time can lag host UTC. The patch advances the outgoing link's signing timestamp from host UTC before each heartbeat and preserves monotonicity.
+Run each command from the application checkout in its own Ubuntu terminal. Wait for the backend to report startup before starting the gateway.
 
 ```bash
-(
-  set -e
-  cd "$HOME/src/ardupilot"
-  test "$(git rev-parse HEAD)" = 6034266b5abffd36fb4b89f0bf61fb6db8aed85d
-  patch="$HOME/src/sentinel-uav/docs/sitl-signing-clock.patch"
-  source=libraries/GCS_MAVLink/GCS_Common.cpp
-  binary=build/sitl/bin/arducopter
-  test -z "$(git status --porcelain -- "$source")"
-  git apply --check "$patch"
-  cache="$HOME/.cache/sentinel-uav"
-  mkdir -p "$cache"
-  work=$(mktemp -d "$cache/sitl-build.XXXXXX")
-  cp -p "$source" "$work/source"
-  mv "$binary" "$work/stock"
-  trap 'cp -p "$work/source" "$source"; mv -f "$work/stock" "$binary"' EXIT
-  git apply "$patch"
-  "$HOME/venv-ardupilot/bin/python" ./waf copter -j 3
-  install -m 755 "$binary" "$work/patched"
-  mv "$work/patched" "$cache/arducopter-sentinel"
-)
+bash scripts/signed-sitl.sh backend
+bash scripts/signed-sitl.sh gateway
+bash scripts/signed-sitl.sh simulator
+bash scripts/signed-sitl.sh console
 ```
 
-In the simulator terminal, launch the patched build and keep it disarmed and stationary. If the signed gateway is already running on UDP 14550, leave it running.
+The backend serves HTTPS on TCP 8443 and accepts mTLS on TCP 9443. The gateway listens on loopback UDP 14550. MAVProxy uses the existing enrolled binary key on the separate signed loopback UDP 14551 link. Each console invocation creates a private log directory. The GCS displays telemetry and its security evidence.
+
+### Provision a new signed lab once
+
+For a new handover runtime, use [the Phase 3 provisioning steps](PHASE3_SITL.md#2-prepare-a-separate-lab-and-provision-the-simulator) with `~/.local/state/sentinel-uav/handover-signed` in place of `phase3-demo`. After the verified provisioning heartbeat, stop the provisioning simulator. From the application checkout, run the account and HTTPS setup once, then use the same launcher above.
 
 ```bash
-cd "$HOME/src/ardupilot" || exit 1
-state="$HOME/.local/state/sentinel-uav/handover-signed"
-umask 077
-env -u SITL_RITW_TERMINAL -u TMUX -u DISPLAY -u STY -u ZELLIJ TMPDIR="$state/sitl" \
-  "$HOME/venv-ardupilot/bin/python" Tools/autotest/sim_vehicle.py -v ArduCopter \
-  --no-rebuild --no-mavproxy --no-wsl2-network --use-dir "$state/sitl" \
-  --vehicle-binary "$HOME/.cache/sentinel-uav/arducopter-sentinel" \
-  --add-param-file "$state/sitl/phase3.parm" \
-  -A '--serial0=udpclient:127.0.0.1:14551 --serial1=udpclient:127.0.0.1:14550 --serial2=none --rc-in-port=uds:rcin.sock'
-```
-
-In the backend terminal, run the first two `uv` commands once per lab. Wait for startup before launching the gateway. The integrated backend owns both HTTPS on TCP 8443 and mTLS intake on TCP 9443. Stop any standalone intake on that port before starting it.
-
-```bash
-cd "$HOME/src/sentinel-uav" || exit 1
 state="$HOME/.local/state/sentinel-uav/handover-signed"
 uv run --locked python -m sentinel_uav.identity --runtime-dir "$state" --username admin
 uv run --locked python -m sentinel_uav.backend init-https --runtime-dir "$state"
-uv run --locked python -m sentinel_uav.backend serve --runtime-dir "$state"
-```
-
-In the gateway terminal, start the receive-only gateway on loopback UDP 14550.
-
-```bash
-cd "$HOME/src/sentinel-uav" || exit 1
-state="$HOME/.local/state/sentinel-uav/handover-signed"
-uv run --locked python -m sentinel_uav.secure gateway --runtime-dir "$state" --profile sitl-signed
 ```
 
 ## Trust the local browser CA
 
-Record the SHA-256 file digest printed by `init-https`. Compare it with the digest of the public certificate file before using it. These commands assume the same runtime variable as startup.
+Record the SHA-256 file digest printed by `init-https`. Compare it with the digest of the public certificate file before using it.
 
 ```bash
+state="$HOME/.local/state/sentinel-uav/handover-signed"
 sha256sum "$state/browser-pki/ca.pem"
 curl --fail --cacert "$state/browser-pki/ca.pem" https://127.0.0.1:8443/
 ```
@@ -98,15 +60,13 @@ The secure initialization command generates the lab mTLS certificates, gateway e
 
 ## Walkthrough and shutdown
 
-1. Open [the GCS](https://127.0.0.1:8443/) and sign in. Select the demo UAV and check Overview. The signed profile should show Connected, Fresh, ArduPilot SITL, Verified MAVLink signature, and Accepted via TLS 1.3 mTLS. Expect position and altitude traces as samples arrive. The synthetic profile shows synthetic provenance.
+1. Open [the GCS](https://127.0.0.1:8443/) and sign in. Select the demo UAV and check Overview. The signed profile should show Connected, Fresh, ArduPilot SITL, Verified MAVLink signature, and Accepted via TLS 1.3 mTLS. The altitude and battery chart follows the last 60 seconds. Use **Follow live** after zooming or panning to resume the scrolling view. The synthetic profile shows synthetic provenance.
 2. In History, choose a run and filter to `GLOBAL_POSITION_INT`. As administrator, use CSV to export matching observations. Sign in as the assigned viewer in a separate session. Assigned history should be visible and administrator routes should return HTTP 403.
 3. Press Ctrl+C in the gateway terminal while the backend and simulator continue. Expect Disconnected and then Stale as the observation age crosses the freshness threshold on a poll. Repeat the gateway command and check for Connected, Fresh, and a new run.
 4. Use the [Phase 9 security incident screenshot](validation/evidence/phase-9/04-security-incident.png) to explain the recorded rejection and incident workflow. The [validation record](validation/PHASE_9_VALIDATION.md) includes the available evidence for all six screenshots.
-5. Sign out. Press Ctrl+C in the gateway terminal, then the backend terminal, then the simulator terminal if used. In Ubuntu, the following commands should show no demo listeners and no ArduCopter process.
+5. Land and confirm Disarmed if you flew the simulator. Sign out and press Ctrl+C in the MAVProxy, gateway, backend, and simulator terminals. In Ubuntu, the following commands should show no demo listeners and no matching simulator process.
 
 ```bash
-ss -H -lntu '( sport = :8443 or sport = :9443 or sport = :14550 )'
-pgrep -ax arducopter
+ss -H -lntu '( sport = :8443 or sport = :9443 or sport = :14550 or sport = :14551 )'
+pgrep -af '/arducopter-sentinel-[0-9a-f]{64} '
 ```
-
-For offline storage recovery, see the [storage architecture](ARCHITECTURE.md) and run `uv run --locked python -m sentinel_uav.storage --help` for the available commands.

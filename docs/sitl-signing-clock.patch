@@ -1,13 +1,30 @@
-diff --git a/libraries/GCS_MAVLink/GCS_Common.cpp b/libraries/GCS_MAVLink/GCS_Common.cpp
---- a/libraries/GCS_MAVLink/GCS_Common.cpp
-+++ b/libraries/GCS_MAVLink/GCS_Common.cpp
-@@ -3200,5 +3200,19 @@
- void GCS_MAVLINK::send_heartbeat() const
- {
+diff --git a/libraries/AP_RTC/AP_RTC.cpp b/libraries/AP_RTC/AP_RTC.cpp
+--- a/libraries/AP_RTC/AP_RTC.cpp
++++ b/libraries/AP_RTC/AP_RTC.cpp
+@@ -100,5 +100,6 @@ void AP_RTC::set_utc_usec(uint64_t time_utc_usec, source_type type)
+-#if AP_MAVLINK_SIGNING_ENABLED
+-    // update signing timestamp
++#if AP_MAVLINK_SIGNING_ENABLED && CONFIG_HAL_BOARD != HAL_BOARD_SITL
++    // SITL signing uses host UTC independently of the simulated RTC.
++    // Hardware boards still seed signing from accepted RTC updates.
+     GCS_MAVLINK::update_signing_timestamp(time_utc_usec);
+-#endif  // AP_MAVLINK_SIGNING_ENABLED
++#endif
+ }
+diff --git a/libraries/GCS_MAVLink/GCS_MAVLink.cpp b/libraries/GCS_MAVLink/GCS_MAVLink.cpp
+--- a/libraries/GCS_MAVLink/GCS_MAVLink.cpp
++++ b/libraries/GCS_MAVLink/GCS_MAVLink.cpp
+@@ -62,7 +62,23 @@ mavlink_status_t* mavlink_get_channel_status(uint8_t chan) {
+     if (link == nullptr) {
+         return nullptr;
+     }
+-    return link->channel_status();
++    mavlink_status_t *status = link->channel_status();
 +#if CONFIG_HAL_BOARD == HAL_BOARD_SITL && AP_MAVLINK_SIGNING_ENABLED
-+    // Simulated GPS follows simulation time, which can lag host UTC.
-+    const mavlink_status_t *status = mavlink_get_channel_status(chan);
-+    if (status && status->signing) {
++    // Finalization and parsing both look up channel status. Keep every
++    // link current even while armed or running at a different simulation rate.
++    // Never move back past a saved, emitted, or peer-provided signing tick.
++    if (status->signing) {
 +        constexpr uint64_t epoch_us = 1420070400ULL * 1000000ULL;
 +        const uint64_t now_us = hal.util->get_hw_rtc();
 +        if (now_us > epoch_us) {
@@ -18,6 +35,7 @@ diff --git a/libraries/GCS_MAVLink/GCS_Common.cpp b/libraries/GCS_MAVLink/GCS_Co
 +        }
 +    }
 +#endif
-     mavlink_msg_heartbeat_send(
-         chan,
-         gcs().frame_type(),
++    return status;
+ #else
+     return nullptr;
+ #endif
