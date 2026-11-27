@@ -558,4 +558,5 @@ def test_gcs_routes_and_export(browser: TestClient) -> None:
     assert exported.headers["content-type"].startswith("text/csv")
     assert exported.headers["content-disposition"].startswith("attachment;")
     assert "authentication" in exported.text and "source" in exported.text
-    assert browser.get("/api/uavs/copter/telemetry/export?limit=1001").status_code == 422
+    assert browser.get("/api/uavs/copter/telemetry/export?limit=1001").status_code == 200
+    assert browser.get("/api/uavs/copter/telemetry/export?limit=0").status_code == 422

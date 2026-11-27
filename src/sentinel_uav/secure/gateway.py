@@ -1,5 +1,6 @@
 """Forward original local telemetry with bounded stop-and-wait delivery."""
 
+import logging
 import socket
 import ssl
 from collections import Counter
@@ -30,6 +31,7 @@ from sentinel_uav.telemetry.receiver import open_receiver
 MAX_GATEWAY_BUFFER = 128
 _MAX_RECORD_AGE = 30.0
 _SIGNED_FLAG = 0x01
+_LOG = logging.getLogger(__name__)
 
 
 def connect_gateway(
@@ -49,9 +51,11 @@ def connect_gateway(
             raise ssl.SSLError("Unexpected TLS protocol")
         tls.settimeout(IO_TIMEOUT)
         tls.sendall(encode_hello(run_id))
-        status, response_run, seq, _reason = decode_reply(LineReader(tls).read())
+        status, response_run, seq, reason = decode_reply(LineReader(tls).read())
         if status == "retry":
-            raise ConnectionError("Intake requested a reconnect")
+            raise ConnectionError(f"Intake requested a reconnect: {reason!r}")
+        if status == "rejected":
+            raise Reject(f"Intake denied gateway admission: {reason!r}")
         if status != "ready" or response_run != run_id or seq is not None:
             raise Reject("gateway_not_admitted")
         return tls, handshake_ms
@@ -177,10 +181,23 @@ def _collect(
                 record = Record(run_id, sequence, at, sample=sample)
             else:
                 record = Record(run_id, sequence, at, frame=frame.raw_frame)
-            try:
-                waiting.put_nowait(record)
-            except Full:
+            if _queue_latest(waiting, record):
                 note("dropped", None)
+
+
+def _queue_latest(waiting: Queue[Record], record: Record) -> bool:
+    try:
+        waiting.put_nowait(record)
+    except Full:
+        # Single producer. The sender may already have freed a slot.
+        try:
+            waiting.get_nowait()
+        except Empty:
+            waiting.put_nowait(record)
+            return False
+        waiting.put_nowait(record)
+        return True
+    return False
 
 
 def _send(
@@ -197,6 +214,8 @@ def _send(
     delay = 1.0
     conn: ssl.SSLSocket | None = None
     reader: LineReader | None = None
+    last_disconnect: str | None = None
+    last_rejection: str | None = None
     try:
         while not stop.is_set():
             if pending is None:
@@ -224,19 +243,30 @@ def _send(
                 time_start = monotonic()
                 attempted = True
                 conn.sendall(line)
-                status, received_run, sequence, _reason = decode_reply(reader.read())
+                status, received_run, sequence, reason = decode_reply(reader.read())
                 if received_run != run_id or sequence != pending.sequence:
                     raise ConnectionError("Unmatched acknowledgement")
                 if status in ("committed", "duplicate"):
                     note(status, (monotonic() - time_start) * 1000)
                     note("acknowledged", None)
+                    last_rejection = None
+                    if last_disconnect is not None:
+                        _LOG.info("Intake recovered and acknowledged telemetry")
+                        last_disconnect = None
                 elif status == "rejected":
                     note("rejected", None)
+                    if (reason or "unspecified") != last_rejection:
+                        _LOG.warning("Intake rejected telemetry: %.160r", reason)
+                        last_rejection = reason or "unspecified"
                 else:
-                    raise ConnectionError("Intake requested a retry")
+                    raise ConnectionError(f"Intake requested a retry: {reason!r}")
                 pending = None
                 delay = 1.0
-            except (OSError, EOFError, Reject):
+            except (OSError, EOFError, Reject) as error:
+                description = f"{type(error).__name__}: {error}" if str(error) else type(error).__name__
+                if description != last_disconnect:
+                    _LOG.warning("Intake unavailable, retrying: %.160r", description)
+                    last_disconnect = description
                 if conn is not None:
                     conn.close()
                     conn = None

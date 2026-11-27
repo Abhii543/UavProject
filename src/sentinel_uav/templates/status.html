@@ -94,7 +94,8 @@
       </div>
       <section class="metrics" aria-label="Flight telemetry">
         {% for id, label, unit in [('altitude', 'Altitude', 'Above home · m'), ('battery', 'Battery', 'Remaining · %'), ('coordinates', 'Coordinates', 'Latitude / longitude'), ('mode', 'Flight mode', 'Heartbeat'), ('armed', 'Armed status', 'Heartbeat')] %}
-        <article class="panel metric"><h2>{{ label }}</h2><strong id="{{ id }}">—</strong><span>{{ unit }}</span></article>
+        <article class="panel metric"><h2>{{ label }}</h2><strong id="{{ id }}">—</strong><span>{{ unit }}</span>
+          {% if id == 'battery' %}<span id="battery-warning" class="pill" data-tone="neutral" role="status">—</span>{% endif %}</article>
         {% endfor %}
       </section>
       <div class="overview-grid">

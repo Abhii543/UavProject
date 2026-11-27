@@ -70,6 +70,31 @@ def test_provisions_separate_keys_and_verified_tls13(lab: Path) -> None:
     )
 
 
+def test_sitl_params_include_mavlink2_and_finite_armed_battery_policy(lab: Path) -> None:
+    params = dict(
+        line.split(b" ", 1)
+        for line in (lab / "sitl" / "phase3.parm").read_bytes().splitlines()
+        if line and not line.startswith(b"#")
+    )
+    assert params[b"SERIAL0_PROTOCOL"] == b"2"
+    assert params[b"SERIAL1_PROTOCOL"] == b"2"
+    assert params[b"SERIAL2_PROTOCOL"] == b"2"
+    assert params[b"BATT_MONITOR"] == b"4"
+    assert params[b"BATT_CAPACITY"] == b"3300"
+    assert params[b"SIM_BATT_CAP_AH"] == b"3.3"
+    assert params[b"SIM_BATT_VOLTAGE"] == b"12.6"
+    assert params[b"BATT_LOW_VOLT"] == b"10.5"
+    assert params[b"BATT_CRT_VOLT"] == b"9.5"
+    assert params[b"BATT_LOW_MAH"] == b"660"
+    assert params[b"BATT_CRT_MAH"] == b"330"
+    assert params[b"BATT_LOW_TIMER"] == b"10"
+    assert params[b"BATT_FS_LOW_ACT"] == b"1"
+    assert params[b"BATT_FS_CRT_ACT"] == b"1"
+    assert params[b"BATT_ARM_VOLT"] == b"11.0"
+    assert params[b"BATT_ARM_MAH"] == b"330"
+    assert params[b"SIM_BATT_CAP_AH"] != b"0"
+
+
 def test_refuses_client_without_certificate_and_wrong_host(lab: Path) -> None:
     no_leaf = ssl.create_default_context(cafile=str(lab / "pki" / "ca.pem"))
     with pytest.raises(ssl.SSLError):

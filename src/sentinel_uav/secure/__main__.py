@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import logging
 import signal
 import sqlite3
 import sys
@@ -153,6 +154,7 @@ def _run(args: argparse.Namespace, runtime: Path) -> None:
                 if service.failed.is_set():
                     raise RuntimeError("The local TLS listener stopped unexpectedly")
         else:
+            logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
             print("Starting the receive-only gateway.", flush=True)
             counters = run_gateway(
                 runtime,

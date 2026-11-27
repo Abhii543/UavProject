@@ -5,13 +5,86 @@ from uuid import uuid4
 import pytest
 
 from sentinel_uav.database import initialize_database, open_database
-from sentinel_uav.identity import open_identity
+from sentinel_uav.identity import _battery_state, _metric, open_identity
 from sentinel_uav.secure.model import Record, Registration
 from sentinel_uav.secure.store import open_secure_store
 from sentinel_uav.telemetry.store import MIGRATIONS
 
 pytestmark = pytest.mark.identity
 PASSWORD = "academic-fixture-password"
+
+
+def test_metric_freshness_preserves_values_and_distinguishes_missing() -> None:
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    observed = now - timedelta(seconds=5)
+    timestamp = observed.isoformat().replace("+00:00", "Z")
+
+    def row(**overrides: object) -> dict[str, object]:
+        return {
+            "message_type": "GLOBAL_POSITION_INT",
+            "received_at_utc": timestamp,
+            "lat_deg": 1.0,
+            "lon_deg": 2.0,
+            "altitude_msl_m": 3.0,
+            "altitude_home_m": 4.0,
+            "groundspeed_m_s": 5.0,
+            "source_boot_ms": 6,
+            **overrides,
+        }
+
+    assert _metric(row(), now)["freshness"] == "fresh"
+    assert _metric(row(), now)["age_ms"] == 5000.0
+    assert _metric(row(altitude_home_m=0), now)["freshness"] == "fresh"
+    assert _metric(row(altitude_home_m=None), now)["freshness"] == "fresh"
+    assert _metric(row(altitude_home_m=None, lat_deg=None, lon_deg=None, altitude_msl_m=None, groundspeed_m_s=None), now)["freshness"] == "unavailable"
+    assert _metric(row(source_boot_ms=6, lat_deg=None, lon_deg=None, altitude_msl_m=None, altitude_home_m=None, groundspeed_m_s=None), now)["freshness"] == "unavailable"
+    assert _metric(row(received_at_utc=(now + timedelta(milliseconds=1)).isoformat().replace("+00:00", "Z")), now)["freshness"] == "clock_mismatch"
+    assert _metric(row(received_at_utc=(now - timedelta(seconds=16)).isoformat()), now)["freshness"] == "stale"
+    assert _metric(row(received_at_utc="not-a-timestamp"), now)["freshness"] == "unavailable"
+    assert _metric(row(received_at_utc=observed.replace(tzinfo=None).isoformat()), now)["freshness"] == "unavailable"
+    assert _metric(row(received_at_utc=None), now)["freshness"] == "unavailable"
+
+
+def test_metric_freshness_preserves_zero_and_false_measurements() -> None:
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    timestamp = now.isoformat()
+    heartbeat = _metric({"message_type": "HEARTBEAT", "received_at_utc": timestamp, "armed": False, "mode": "STABILIZE", "mode_code": 0}, now)
+    status = _metric({"message_type": "SYS_STATUS", "received_at_utc": timestamp, "battery_voltage_v": 0.0, "battery_current_a": 0.0, "battery_remaining_pct": 0}, now)
+    assert heartbeat["freshness"] == "fresh"
+    assert heartbeat["armed"] is False
+    assert heartbeat["mode_code"] == 0
+    assert status["freshness"] == "fresh"
+    assert status["battery_remaining_pct"] == 0
+
+
+def test_battery_state_requires_fresh_valid_observation() -> None:
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    timestamp = now.isoformat()
+
+    def battery(pct: object, *, freshness: str = "fresh") -> dict[str, object]:
+        return {"message_type": "SYS_STATUS", "received_at_utc": timestamp, "battery_remaining_pct": pct, "freshness": freshness}
+
+    assert _battery_state(battery(0)) == "critical"
+    assert _battery_state(battery(10)) == "critical"
+    assert _battery_state(battery(20)) == "low"
+    assert _battery_state(battery(100)) == "ok"
+    assert _battery_state(battery(50, freshness="stale")) == "unavailable"
+    assert _battery_state(battery(50, freshness="unavailable")) == "unavailable"
+    assert _battery_state(battery(None)) == "unavailable"
+    assert _battery_state(battery(True)) == "unavailable"
+    assert _battery_state(battery(101)) == "unavailable"
+    assert _battery_state(None) == "unavailable"
+
+
+def test_empty_run_reports_unavailable_battery(tmp_path: Path) -> None:
+    with open_identity(tmp_path) as service:
+        service.bootstrap("admin", PASSWORD)
+        token = service.login("admin", PASSWORD)
+        service.register_uav(token, "copter")
+        snapshot = service.telemetry_snapshot(token, "copter")
+    assert snapshot["latest"] is None
+    assert snapshot["metrics"] == {}
+    assert snapshot["battery_state"] == "unavailable"
 
 
 def test_login_logout_expiry_and_audit(tmp_path: Path) -> None:

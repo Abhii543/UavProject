@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
+from queue import Queue
 from threading import Event, Semaphore, Timer
 from uuid import uuid4
 
@@ -267,8 +268,20 @@ def test_signed_gateway_respects_phase_two_udp_ownership(tmp_path: Path) -> None
         deadline.cancel()
 
 
+def test_gateway_overflow_retains_newest_unsent_records() -> None:
+    from sentinel_uav.secure.model import Record
+
+    waiting: Queue[Record] = Queue(2)
+    now = datetime.now(UTC)
+    run = str(uuid4())
+    assert not gateway._queue_latest(waiting, Record(run, 1, now))
+    assert not gateway._queue_latest(waiting, Record(run, 2, now))
+    assert gateway._queue_latest(waiting, Record(run, 3, now))
+    assert [waiting.get_nowait().sequence for _ in range(2)] == [2, 3]
+
+
 def test_gateway_drops_excess_telemetry_during_unavailability(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     def disconnected(*_args: object) -> None:
         raise ConnectionRefusedError
@@ -290,5 +303,7 @@ def test_gateway_drops_excess_telemetry_during_unavailability(
     finally:
         deadline.cancel()
     assert overflow.is_set()
+    assert "Intake unavailable, retrying" in caplog.text
+    assert "ConnectionRefusedError" in caplog.text
     assert counts["dropped"] >= 1
     assert counts.get("acknowledged", 0) == 0

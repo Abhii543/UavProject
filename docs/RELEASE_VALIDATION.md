@@ -1,0 +1,16 @@
+# Minor project release validation
+
+Release smoke executed on 27 November 2026 on Ubuntu 24.04 WSL2 and normal Windows Microsoft Edge. The released application source matches the stabilized and tested checkpoint. The application and public documentation were reviewed together for the final release.
+
+| Check | Observed result |
+| --- | --- |
+| Operational startup | The four documented commands independently started the backend, receive-only gateway, checksum-verified patched ArduCopter and authenticated MAVProxy. All four listeners were on loopback. All thirteen effective battery parameters matched the signed demo defaults. Startup reported 100% and 12.6 V before and after restart. |
+| Short signed flight | Waited for usable GPS, armed in GUIDED, took off, held 10.003 m, moved north while climbing to 14.795 m, and landed and disarmed at 0.055 m. Signed observations were committed during the flight and after the full restart. |
+| Existing history | All 51,062 pre-release observations were still present. A consistent SQLite snapshot during validation reconciled signed receipts with newly committed observations. No signing rejections were recorded during the smoke test. SQLite quick and foreign-key checks passed. |
+| Windows browser and revocation | The operator confirmed the secure dashboard in normal Edge before and after the full restart. The existing leaf covered localhost and 127.0.0.1 and chained to the operational browser CA already installed for the Windows user. Strict Windows Schannel curl initially returned CRYPT_E_NO_REVOCATION_CHECK. After installing the CA-signed public CRL in the current-user CA store, strict curl returned HTTP 200 for both names after restart. No insecure browser flags, certificate exceptions, or revocation policy changes were used. |
+| Credentials and shutdown | Existing browser and gateway PKI files and MAVLink keys matched their pre-test hashes. The app reused the existing local account and its database. The operational stack was stopped in console, simulator, gateway, backend order after each test. All four ports were free. |
+| Targeted regression | Ten backend and browser-route tests passed in Ubuntu, covering HTTPS, authentication, scope checks, and history/export routes. The prior full Chromium walkthrough was reused to validate the complete browser interaction and CSV download matrix. |
+
+The earlier stabilization run passed 116 Ubuntu tests, 115 Windows tests, the patched direct SITL collector test, Ruff, strict mypy, and shell and JavaScript syntax checks. It recorded 3,385 verified observations and receipts with zero signing rejections and verified a complete 2,449-row CSV in Chromium. Natural low-battery landing, controlled critical landing, browser recovery, and backed-up history were validated previously. The release smoke focused on installation, trusted Windows HTTPS, a brief flight and an operational restart.
+
+The browser CA and CRL stay valid across leaf renewal and stack restarts. Leaf renewal keeps the existing browser server key where it remains valid. The documented renewal commands produced a candidate verified for both SANs with CRL checking. The working leaf remained installed. See [Browser HTTPS setup and renewal](BROWSER_HTTPS.md) and the [four-terminal demo](DEMO.md).

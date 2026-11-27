@@ -41,7 +41,7 @@ Playwright used the existing Ubuntu headless Chromium binary with the real loopb
 
 ## Final demonstration checklist
 
-Use a fresh private lab. Follow provisioning and the patched direct UDP launch in the [signed SITL demo guide](../DEMO.md#signed-sitl-on-ubuntu-wsl2), using the same lab path in each terminal. Keep SITL disarmed. Run the backend and gateway in separate Ubuntu terminals. The backend owns the mTLS intake.
+Use a fresh private lab. Follow provisioning and the patched direct UDP launch in the [signed SITL demo guide](../DEMO.md#2-start-four-ordinary-ubuntu-terminals), using the same lab path in each terminal. Keep SITL disarmed. Run the backend and gateway in separate Ubuntu terminals. The backend owns the mTLS intake.
 
 ```bash
 cd "$HOME/src/sentinel-uav"

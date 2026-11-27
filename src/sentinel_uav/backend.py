@@ -35,6 +35,8 @@ from sentinel_uav.telemetry.store import MAX_HISTORY_LIMIT
 _T = TypeVar("_T")
 _COOKIE = "__Host-sentinel_session"
 _LIMIT = Annotated[int, Query(ge=1, le=MAX_HISTORY_LIMIT)]
+_EXPORT_LIMIT = Annotated[int | None, Query(ge=1, lt=1 << 63)]
+_THROUGH_ID = Annotated[int | None, Query(ge=1, lt=1 << 63)]
 _OFFSET = Annotated[int, Query(ge=0, lt=1 << 63)]
 _FILTER = Annotated[str | None, Query(min_length=1, max_length=128)]
 _LABEL = Annotated[str, Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$")]
@@ -306,6 +308,7 @@ def create_app(
         message_type: _FILTER = None,
         limit: _LIMIT = 20,
         offset: _OFFSET = 0,
+        through_id: _THROUGH_ID = None,
         view: Literal["rows", "runs", "chart"] = "rows",
         seconds: int | None = None,
         start: AwareDatetime | None = None,
@@ -343,6 +346,7 @@ def create_app(
                 message_type=message_type,
                 limit=limit,
                 offset=offset,
+                through_id=through_id,
             )
         )
 
@@ -369,8 +373,9 @@ def create_app(
         uav_id: str,
         run_id: _FILTER = None,
         message_type: _FILTER = None,
-        limit: _LIMIT = MAX_HISTORY_LIMIT,
+        limit: _EXPORT_LIMIT = None,
         offset: _OFFSET = 0,
+        through_id: _THROUGH_ID = None,
     ) -> Response:
         csv = await call(
             lambda service: service.export_telemetry(
@@ -380,6 +385,7 @@ def create_app(
                 message_type=message_type,
                 limit=limit,
                 offset=offset,
+                through_id=through_id,
             )
         )
         return Response(

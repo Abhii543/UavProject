@@ -1,71 +1,101 @@
-# Local demonstration
+# SENTINEL UAV signed demonstration
 
-Start from the [README installation steps](../README.md#prerequisites-and-installation). The [Windows quick start](../README.md#quick-start-on-windows) provides the shortest demonstration and uses synthetic observations. Use signed SITL for the live verification walkthrough.
+Use this procedure in Ubuntu WSL2. The GCS is receive-only. All flight commands operate on the local ArduCopter simulator in MAVProxy.
 
-## Signed SITL on Ubuntu WSL2
+## 1. Prepare the lab
 
-In Ubuntu WSL2, open the updated application checkout. The launcher reuses `~/.local/state/sentinel-uav/handover-signed`, the pinned ArduPilot checkout, and its existing Python environment.
-
-### Start an existing signed lab
-
-From the application checkout, use the installed `tmux` to start all four services. The launcher builds the [SITL signing-clock patch](sitl-signing-clock.patch) when needed, verifies the cached executable, and checks the service ports before starting. The build restores the stock executable and source files.
+Open the experimental checkout in Ubuntu. If you use the Windows checkout under /mnt/c, give Ubuntu its own virtual environment so the two operating systems keep their existing Python installations.
 
 ```bash
-bash scripts/signed-sitl.sh start
-bash scripts/signed-sitl.sh status
+export PATH="$HOME/.local/bin:$PATH"
+export UV_PROJECT_ENVIRONMENT="$HOME/.cache/sentinel-uav/venv-opencode"
+uv sync --locked --python 3.11.15
 ```
 
-Open the authenticated MAVProxy console. Press Ctrl+B, then D to detach while the stack keeps running.
+The default lab is ~/.local/state/sentinel-uav/handover-signed. Use the same lab in all four terminals. Existing enrolled credentials, simulator signing state and runs are reused. To select a separate enrolled lab, export SENTINEL_RUNTIME_DIR to its absolute Ubuntu path in each terminal.
+
+If a lab has never been provisioned, follow the [private signing setup](PHASE3_SITL.md#2-prepare-a-separate-lab-and-provision-the-simulator). Set the runtime path consistently during provisioning. After the setup command verifies the signed heartbeat, stop the provisioning simulator. From the application checkout, create the local account and browser certificate once.
 
 ```bash
-tmux attach-session -t sentinel-signed
-```
-
-The backend serves HTTPS on TCP 8443 and accepts mTLS on TCP 9443. The gateway listens on loopback UDP 14550. MAVProxy uses the existing enrolled binary key on the separate signed loopback UDP 14551 link. Each console invocation creates a private log directory. The GCS displays telemetry and its security evidence.
-
-### Provision a new signed lab once
-
-For a new handover runtime, use [the Phase 3 provisioning steps](PHASE3_SITL.md#2-prepare-a-separate-lab-and-provision-the-simulator) with `~/.local/state/sentinel-uav/handover-signed` in place of `phase3-demo`. After the verified provisioning heartbeat, stop the provisioning simulator. From the application checkout, run the account and HTTPS setup once, then use the same launcher above.
-
-```bash
-state="$HOME/.local/state/sentinel-uav/handover-signed"
+state="${SENTINEL_RUNTIME_DIR:-$HOME/.local/state/sentinel-uav/handover-signed}"
 uv run --locked python -m sentinel_uav.identity --runtime-dir "$state" --username admin
 uv run --locked python -m sentinel_uav.backend init-https --runtime-dir "$state"
 ```
 
-## Trust the local browser CA
+Keep account credentials, key files and the private runtime outside the checkout and OneDrive.
 
-Record the SHA-256 file digest printed by `init-https`. Compare it with the digest of the public certificate file before using it.
+Verify the existing patched simulator and make sure the ports are free.
 
 ```bash
-state="$HOME/.local/state/sentinel-uav/handover-signed"
-sha256sum "$state/browser-pki/ca.pem"
-curl --fail --cacert "$state/browser-pki/ca.pem" https://127.0.0.1:8443/
+bash scripts/signed-sitl.sh build
+bash scripts/signed-sitl.sh start
 ```
 
-```powershell
-Get-FileHash -Algorithm SHA256 "$state/browser-pki/ca.pem"
-curl.exe --fail --cacert "$state/browser-pki/ca.pem" https://127.0.0.1:8443/
+The **build** command reuses a cached, checksum-verified executable for the pinned ArduPilot revision when available. A cache miss builds from that revision and restores the stock executable and source files afterward. The **start** command checks the lab, executable and ports and prints the four terminal commands.
+
+## 2. Start four ordinary Ubuntu terminals
+
+Run each command from the same checkout. Set UV_PROJECT_ENVIRONMENT in terminals 1 and 2 if using the shared Windows checkout. Let each service reach its readiness point before starting the next.
+
+| Terminal | Command | Readiness |
+| --- | --- | --- |
+| 1 Backend | `bash scripts/signed-sitl.sh backend` | HTTPS on 127.0.0.1:8443 and mTLS intake on 127.0.0.1:9443 |
+| 2 Gateway | `bash scripts/signed-sitl.sh gateway` | The receive-only gateway prints its startup message and binds UDP 14550 |
+| 3 Simulator | `bash scripts/signed-sitl.sh simulator` | The launcher identifies the private ArduCopter.log |
+| 4 Console | `bash scripts/signed-sitl.sh console` | MAVProxy receives the simulated heartbeat on UDP 14551 and shows a prompt |
+
+```bash
+bash scripts/signed-sitl.sh status
 ```
 
-Expect the sign-in page over certificate-verified HTTPS. For the browser, use an approved local trust setup for the verified public `browser-pki/ca.pem` only. Use a dedicated demo browser profile where supported and remove the lab CA trust afterward. For a Windows browser accessing the WSL2 lab, use the same loopback URL and transfer only the verified public browser CA if needed. The intake uses a separate CA under `pki`.
+Expect the signed executable checksum to read OK and the four project listeners to belong to this stack. The simulator logs and MAVProxy telemetry logs are under the private lab runtime.
 
-## Accounts and device credentials
+## 3. Open and verify the GCS
 
-The first administrator chooses a local password at the bootstrap prompt. In the GCS, open Administration, then use Users to create an operator or viewer with a distinct password and the Assign user form under UAV registry to grant access to the demo UAV. Unassigned UAV records are denied for both roles. Viewers have read access to assigned telemetry, history and mission records. Operators additionally handle assigned security events, incidents and eligible mission records. Administrators manage lab records, accounts, and exports. [Full permission matrix](ARCHITECTURE.md#browser-and-authorization)
+Follow the [one-time Windows HTTPS setup](BROWSER_HTTPS.md) to verify the public browser CA, install its signed revocation list, and check both subject alternative names. The same guide covers troubleshooting and renewal. The browser CA and CRL persist across restarts.
 
-The secure initialization command generates the lab mTLS certificates, gateway enrollment and signed-profile key material locally. Keep that material, database files, and all account credentials private. Record only public CA hashes and sanitized evidence in handover materials.
+Open [the GCS](https://127.0.0.1:8443/) and sign in. On Overview, confirm **Connected**, **Fresh**, **ArduPilot SITL**, **Verified MAVLink signature**, and **Accepted via TLS 1.3 mTLS**. The chart and observation timestamp update automatically. A fresh simulator should start around 100% and 12.6 V.
 
-## Walkthrough and shutdown
+If the battery is unexpected, run `param show BATT_*` and `param show SIM_BATT*` in MAVProxy. Compare with the [signed demo battery defaults](../src/sentinel_uav/secure/sitl-battery.parm). ArduPilot gives parameters saved in EEPROM priority over default files. If the existing lab has battery overrides, use a separately provisioned demo runtime with the checked-in defaults. Keep the existing EEPROM and history.
 
-1. Open [the GCS](https://127.0.0.1:8443/) and sign in. Select the demo UAV and check Overview. The signed profile should show Connected, Fresh, ArduPilot SITL, Verified MAVLink signature, and Accepted via TLS 1.3 mTLS. The altitude and battery chart follows the last 60 seconds. To review a flight, select a recent run and choose **Last 60 seconds**, **Last 5 minutes**, **Last 15 minutes**, or **Full Run**. These views end at the selected run's latest recorded observation. Zoom and pan to load other time spans. **Follow Live** returns to the current run and resumes scrolling. The synthetic profile shows synthetic provenance.
-2. History follows the latest run when the Run ID is blank. Choose a recorded run or filter to a message type to inspect its measurements. **Pause Live** freezes the table and graph. A time preset, zoom, or pan can hold the chart while the table continues updating. **Follow Live** resumes one-second updates and keeps an explicitly selected run in scope. The chart covers the selected time range across table pages.
-   As administrator, use CSV to export matching observations. For a complete export of a closed run that exceeds 1,000 rows, use the authorized `/api/uavs/{uav_id}/telemetry/export` endpoint with the run ID, `limit=1000`, and offsets `0, 1000, 2000, …` until the last page. Each page contains the original observations and provenance fields. Chart downsampling affects only the display. Assigned viewers can read history. Export requires administrator access.
-3. With the simulator disarmed, use the gateway window in tmux if demonstrating service interruption. Expect Disconnected and then Stale as the observation age crosses the freshness threshold. A subsequent launch opens a new run. The [validation record](validation/PHASE_9_VALIDATION.md#live-signed-browser-demonstration) shows the observed transitions.
-4. Use the [Phase 9 security incident screenshot](validation/evidence/phase-9/04-security-incident.png) to explain the recorded rejection and incident workflow. The [validation record](validation/PHASE_9_VALIDATION.md) includes the available evidence for all six screenshots.
-5. Land and confirm Disarmed if you flew the simulator. Sign out, detach from the console, and run the shutdown and status commands from the same checkout. Status should report all four ports free.
+## 4. Fly the local demonstration
+
+Wait for GPS and home to initialize. The console should report that the EKF is using GPS before arming. At the MAVProxy prompt enter these commands one at a time. Check that the GCS shows **GUIDED** and **Armed** before issuing takeoff.
+
+```text
+mode guided
+arm throttle
+takeoff 10
+```
+
+Confirm altitude settles near 10 m. Hold for about 20 seconds, then use the following reposition command if the simulator started at the default location near -35.36326 / 149.16524. It climbs to 15 m and moves about 20 m north.
+
+```text
+guided -35.3630820 149.1652376 15
+```
+
+Watch the altitude, coordinates and battery graph advance. When finished, enter `mode land`. Wait for **Disarmed** and altitude close to zero. If a battery warning appears during the demo, land and review the readings. The dashboard reports current percentage and voltage warnings. MAVProxy reports the flight controller's actual failsafe action. A low-voltage failsafe can trigger with more than 20% remaining.
+
+## 5. Review history and optionally show recovery
+
+1. Open **Telemetry history**. With **Run ID** blank, the table follows the latest run. Select a run and try **Last 60 seconds**, **Last 5 minutes**, **Last 15 minutes**, and **Full Run**. Zoom or pan to inspect the plotted interval. **Pause Live** freezes updates. **Follow Live** resumes them. Test **HEARTBEAT**, **GLOBAL_POSITION_INT**, **SYS_STATUS** and **BATTERY_STATUS** in the message filter.
+2. As administrator, use **Export CSV**. The complete selected run and message filter are exported, including provenance, even for runs exceeding 1,000 rows. An assigned viewer can read the history and receives HTTP 403 for export. On **Security**, inspect events, alerts and audit. On **Administration**, review local users, registry state and assignments. [Role permissions](ARCHITECTURE.md#browser-and-authorization)
+3. With the simulator disarmed, press Ctrl+C in terminal 2. Overview shows **Disconnected** and then **Stale** as observations age. Restart the gateway with the same command. Fresh verified observations should return on a new run without reloading the page. The previous run remains in History.
+
+## 6. Stop and restart
+
+Confirm the simulator is disarmed. Sign out. Press **Ctrl+D at the MAVProxy prompt** in terminal 4, then **Ctrl+C** in terminals 3, 2 and 1, in that order. Verify shutdown from any terminal.
 
 ```bash
 bash scripts/signed-sitl.sh stop
-bash scripts/signed-sitl.sh status
 ```
+
+The command reports which ports or launchers remain active. Stop their owning terminals, then check again. When all four ports are free, repeat section 2 to restart. Old runs remain available in **Telemetry history**.
+
+| Symptom | Check |
+| --- | --- |
+| A port is occupied | Use `bash scripts/signed-sitl.sh status` to identify the listener. Stop its owning terminal before retrying. |
+| Signed executable checksum is missing | Run `bash scripts/signed-sitl.sh build` from the checkout, then check status. |
+| Intake unavailable | Check terminal 1 for the server error and terminal 2 for the retry reason. The gateway retries when the backend returns. |
+| Connected but data stale | Check terminal 3 and the simulator log. Confirm terminal 2 is the signed gateway and terminal 4 receives flight updates. Check Ubuntu UTC and the signed binary status if the gateway reports signing timestamps being rejected. |
+| PreArm message | Read the reason in MAVProxy. Wait for home and GPS, or restart from a healthy simulated battery. Keep the arming checks enabled. |

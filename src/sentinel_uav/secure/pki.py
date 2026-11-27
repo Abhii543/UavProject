@@ -24,7 +24,9 @@ from sentinel_uav.runtime import resolve_runtime_directory
 _CA_VALIDITY = timedelta(days=365)
 _LEAF_VALIDITY = timedelta(days=30)
 _SITL_PARAMS = (
-    b"SERIAL0_PROTOCOL 2\nSERIAL1_PROTOCOL 2\n"
+    # MAVLink 2 on all used serial ports. SERIAL2_PROTOCOL defaults to MAVLink2;
+    # set it explicitly for the authenticated MAVProxy console (serial2 -> UDP 14551).
+    b"SERIAL0_PROTOCOL 2\nSERIAL1_PROTOCOL 2\nSERIAL2_PROTOCOL 2\n"
     b"MAV2_POSITION 2\nMAV2_EXT_STAT 2\nMAV2_EXTRA3 2\n"
 )
 
@@ -45,7 +47,8 @@ def initialize_lab(
     _write(root / "pki" / "ca.pem", ca.public_bytes(serialization.Encoding.PEM))
     _issue_leaf(root / "pki", ca_key, ca, name="server")
     client = _issue_leaf(root / "pki", ca_key, ca, name="gateway")
-    _write(root / "sitl" / "phase3.parm", _SITL_PARAMS)
+    battery = Path(__file__).with_name("sitl-battery.parm").read_bytes()
+    _write(root / "sitl" / "phase3.parm", _SITL_PARAMS + battery)
     key_id = create_signing_key(root) if signed else None
     return client.fingerprint(hashes.SHA256()).hex(), client.not_valid_after_utc, key_id
 

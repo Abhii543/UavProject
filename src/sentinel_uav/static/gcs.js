@@ -28,6 +28,9 @@ let plotting = false;
 let historyFilters = {};
 let historyPaused = false;
 let historyRows;
+let historyRun;
+let historyAnchor;
+let historyNewestId;
 let incidentScope = "";
 
 function display(value) {
@@ -131,6 +134,57 @@ function table(id, rows, columns, empty) {
 
 function source(value) {
   return {sitl: "ArduPilot SITL", synthetic: "Synthetic fixture"}[value] || dash;
+}
+
+// Per-metric freshness from actual observation timestamps. Missing != stale != unavailable.
+function hasValue(value) {
+  if (value === null || value === undefined || value === "") return false;
+  if (typeof value === "number" && !Number.isFinite(value)) return false;
+  return true;
+}
+
+function freshnessFromAge(age) {
+  if (!Number.isFinite(age)) return "unavailable";
+  if (age < 0) return "clock_mismatch";
+  return age <= freshMs ? "fresh" : "stale";
+}
+
+function metricFreshness(row, field) {
+  if (!row) return "unavailable";
+  if (field !== undefined && !hasValue(row[field])) return "unavailable";
+  if (row.age_ms !== undefined) return freshnessFromAge(row.age_ms);
+  return freshnessFromAge(Date.now() - Date.parse(row.received_at_utc));
+}
+
+function freshnessLabel(freshness) {
+  return {fresh: "Fresh", stale: "Stale", unavailable: "Unavailable", clock_mismatch: "Clock mismatch"}[freshness] || "Unavailable";
+}
+
+function batteryPresentation(battery, batteryFreshness, voltage) {
+  const measured = battery?.battery_remaining_pct;
+  const pct = batteryFreshness === "fresh" && Number.isInteger(measured) && measured >= 0 && measured <= 100
+    ? measured : null;
+  // These voltage limits belong to the signed demo's 3S pack.
+  const validVoltage = Number.isFinite(voltage) && voltage > 0;
+  const criticalVoltage = validVoltage && voltage <= 9.5;
+  const lowVoltage = validVoltage && voltage <= 10.5;
+  let state = pct == null ? "unavailable" : "ok";
+  let label = pct == null ? freshnessLabel(batteryFreshness) : "";
+  if (pct != null && pct <= 10) {
+    state = "critical";
+    label = pct === 0 ? "Battery exhausted" : "Critical battery";
+  } else if (criticalVoltage) {
+    state = "critical";
+    label = "Critical battery voltage";
+  } else if (pct != null && pct <= 20) {
+    state = "low";
+    label = "Low battery";
+  } else if (lowVoltage) {
+    state = "low";
+    label = "Low battery voltage";
+  }
+  const tone = state === "critical" ? "critical" : state === "low" ? "warning" : "";
+  return {pct, state, tone, label};
 }
 
 function authentication(value) {
@@ -314,7 +368,7 @@ function resetChart() {
 
 function resetOverview(connection, explanation) {
   for (const id of ["freshness", "source", "received", "altitude", "battery", "coordinates", "mode", "armed",
-    "authentication", "transport", "profile", "run"]) text(id, dash);
+    "authentication", "transport", "profile", "run", "battery-warning"]) text(id, dash);
   text("connection", connection, connection === "Loading…" ? "" : "warning");
   chartMessage(explanation);
   resetChart();
@@ -365,24 +419,38 @@ async function overview(id, signal) {
   if (signal.aborted || discardTelemetryResponse) return;
   const {latest, metrics, run_id: run} = snapshot;
   const connected = snapshot.connection === "connected";
-  const position = metrics.GLOBAL_POSITION_INT;
-  const heartbeat = metrics.HEARTBEAT;
-  const batteries = [metrics.SYS_STATUS, metrics.BATTERY_STATUS]
-    .filter((row) => Number.isFinite(row?.battery_remaining_pct))
+  const metric = (kind) => metrics[kind] && {...metrics[kind], age_ms: snapshot.metric_ages_ms?.[kind]};
+  const position = metric("GLOBAL_POSITION_INT");
+  const heartbeat = metric("HEARTBEAT");
+  const power = metric("SYS_STATUS");
+  const batteries = [power, metric("BATTERY_STATUS")]
+    .filter((row) => Number.isInteger(row?.battery_remaining_pct) && row.battery_remaining_pct >= 0 && row.battery_remaining_pct <= 100)
     .sort((a, b) => Date.parse(b.received_at_utc) - Date.parse(a.received_at_utc) || b.id - a.id);
-  const age = snapshot.latest_age_ms;
-  const freshness = !latest ? "No observations" : age < 0 ? "Clock mismatch"
-    : Number.isFinite(age) && age <= freshMs ? "Fresh" : "Stale";
+  const battery = batteries.find((row) => metricFreshness(row) === "fresh") ?? batteries[0];
+  const altitudeFreshness = metricFreshness(position, "altitude_home_m");
+  const batteryFreshness = metricFreshness(battery);
+  const latestFreshness = freshnessFromAge(snapshot.latest_age_ms);
+  const heartbeatFreshness = metricFreshness(heartbeat);
+  const freshnesses = [latestFreshness, altitudeFreshness, batteryFreshness, heartbeatFreshness];
+  const freshness = !latest ? "No observations"
+    : freshnesses.includes("clock_mismatch") ? "Clock mismatch"
+    : freshnesses.includes("stale") ? "Stale"
+    : freshnesses.includes("unavailable") ? "Unavailable"
+    : "Fresh";
   text("connection", connected ? "Connected" : "Disconnected", connected ? "good" : "warning");
   text("freshness", freshness, freshness === "Fresh" ? "good" : "warning");
   text("source", source(snapshot.source));
   text("received", latest?.received_at_utc);
-  text("altitude", position?.altitude_home_m?.toFixed(1));
-  text("battery", batteries[0]?.battery_remaining_pct);
-  text("coordinates", position?.lat_deg != null && position?.lon_deg != null
+  text("altitude", altitudeFreshness === "fresh" ? position?.altitude_home_m?.toFixed(1) : dash);
+  const voltage = latest?.profile === "sitl-signed" && metricFreshness(power, "battery_voltage_v") === "fresh"
+    ? power.battery_voltage_v : undefined;
+  const batteryView = batteryPresentation(battery, batteryFreshness, voltage);
+  text("battery", batteryView.pct, batteryView.tone);
+  text("battery-warning", batteryView.label, batteryView.tone);
+  text("coordinates", metricFreshness(position, "lat_deg") === "fresh" && metricFreshness(position, "lon_deg") === "fresh"
     ? position.lat_deg.toFixed(5) + " / " + position.lon_deg.toFixed(5) : dash);
-  text("mode", heartbeat?.mode);
-  text("armed", heartbeat?.armed == null ? dash : heartbeat.armed ? "Armed" : "Disarmed");
+  text("mode", heartbeatFreshness === "fresh" ? heartbeat.mode : dash);
+  text("armed", heartbeatFreshness !== "fresh" || heartbeat.armed == null ? dash : heartbeat.armed ? "Armed" : "Disarmed");
   text("authentication", authentication(latest?.authentication), latest?.authentication === "verified" ? "good" : "");
   text("transport", latest?.gateway_sequence != null ? "Accepted via TLS 1.3 mTLS" : "No committed mTLS observation");
   text("profile", latest?.profile);
@@ -421,17 +489,25 @@ async function history(id, signal) {
   await refreshRunChoices(id, snapshot?.run_id ?? null, signal);
   if (signal.aborted || discardTelemetryResponse) return;
   const run = selected || snapshot?.run_id || knownRuns[0]?.id;
+  if (run !== historyRun) {
+    historyRun = run;
+    offset = 0;
+    historyAnchor = undefined;
+  }
   const rows = run ? await api(url(telemetryPath(id, "history"), {
-    ...historyFilters, run_id: run, offset, limit: pageSize + 1
+    ...historyFilters, run_id: run, offset, through_id: historyAnchor, limit: pageSize + 1
   }), {signal}) : [];
   if (signal.aborted || discardTelemetryResponse) return;
+  if (offset === 0) historyNewestId = rows[0]?.id;
   const displayed = rows.slice(0, pageSize);
   text("page-number", "Page " + (offset / pageSize + 1));
   byId("previous").disabled = offset === 0;
   byId("next").disabled = rows.length <= pageSize;
   if (exportLink) {
-    exportLink.href = url(telemetryPath(id, "export"), historyFilters);
-    exportLink.hidden = false;
+    exportLink.href = url(telemetryPath(id, "export"), {
+      ...historyFilters, run_id: run, through_id: historyAnchor
+    });
+    exportLink.hidden = !run;
   }
   const key = JSON.stringify([id, run, historyFilters.message_type, displayed.map((row) => row.id)]);
   if (historyRows !== key) {
@@ -452,7 +528,7 @@ async function history(id, signal) {
     ], "No observations match these filters.");
   }
   if (!run) return chartMessage("No observations to plot.");
-  if (!chartView && (run !== snapshot?.run_id || !snapshot || historyPaused)) {
+  if (!chartView && (run !== snapshot?.run_id || snapshot?.ended_at_utc || historyPaused)) {
     chartView = {kind: "full", run};
     byId("chart-range").value = "full";
     byId("chart-follow").disabled = false;
@@ -584,10 +660,11 @@ async function refresh() {
     if (controller.signal.aborted ? controller.signal.reason?.name !== "TimeoutError" : error.name === "AbortError") return;
     if (page === "/") {
       if (chartView) {
-        text("connection", "Disconnected", "warning");
+        text("connection", "Unknown", "warning");
         text("freshness", "Unavailable", "warning");
+        for (const id of ["altitude", "battery", "battery-warning", "coordinates", "mode", "armed"]) text(id, dash);
       } else {
-        resetOverview("Disconnected", "Telemetry could not be refreshed.");
+        resetOverview("Unknown", "Telemetry could not be refreshed.");
       }
     }
     if (historyPage) feedback("Could not refresh history. The last loaded observations are shown.", true);
@@ -632,6 +709,7 @@ logout?.addEventListener("click", () => action(logout, async () => {
 }));
 uav?.addEventListener("change", () => {
   offset = 0;
+  historyAnchor = undefined;
   feedback();
   if (page === "/") resetOverview("Loading…", "Loading telemetry…");
   if (historyPage) {
@@ -646,6 +724,8 @@ uav?.addEventListener("change", () => {
 });
 byId("chart-follow")?.addEventListener("click", (event) => {
   historyPaused = false;
+  offset = 0;
+  historyAnchor = undefined;
   if (byId("chart-pause")) byId("chart-pause").disabled = false;
   chartView = undefined;
   liveChart = undefined;
@@ -679,10 +759,19 @@ bindForm("filters", (data) => {
   }
   historyFilters = {...data, run_id: run};
   offset = 0;
+  historyAnchor = undefined;
   return refresh();
 });
-byId("previous")?.addEventListener("click", () => { offset -= pageSize; refresh(); });
-byId("next")?.addEventListener("click", () => { offset += pageSize; refresh(); });
+byId("previous")?.addEventListener("click", () => {
+  offset -= pageSize;
+  if (!offset) historyAnchor = undefined;
+  refresh();
+});
+byId("next")?.addEventListener("click", () => {
+  if (!offset) historyAnchor = historyNewestId;
+  offset += pageSize;
+  refresh();
+});
 byId("severity")?.addEventListener("change", refresh);
 bindForm("incident-form", async (data, form) => {
   await api(url("/api/incidents", {uav_id: incidentScope}), {method: "POST", data});

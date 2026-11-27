@@ -3,6 +3,7 @@
 import argparse
 import csv
 import io
+import math
 import re
 import sqlite3
 from collections.abc import Iterator
@@ -164,10 +165,12 @@ class Identity:
         message_type: str | None = None,
         limit: int = 20,
         offset: int = 0,
+        through_id: int | None = None,
     ) -> list[dict[str, object]]:
         with self._authorized(token, "live" if live else "history", uav_id):
+            _page(limit, offset)
             return _records(
-                self._observations(uav_id, run_id, message_type, limit, offset)
+                self._observations(uav_id, run_id, message_type, limit, offset, through_id)
             )
 
     def _observations(
@@ -175,26 +178,36 @@ class Identity:
         uav_id: str,
         run_id: str | None,
         message_type: str | None,
-        limit: int,
+        limit: int | None,
         offset: int,
+        through_id: int | None = None,
     ) -> sqlite3.Cursor:
+        clauses = ["r.uav_id = ?"]
+        params: list[str | int] = [uav_id]
+        for clause, value in (
+            ("o.run_id = ?", run_id),
+            ("o.message_type = ?", message_type),
+            ("o.id <= ?", through_id),
+        ):
+            if value is not None:
+                clauses.append(clause)
+                params.append(value)
+        where = " AND ".join(clauses)
         return self.db.execute(
-            """SELECT o.*, r.uav_id, r.source, s.profile, v.gateway_sequence, v.signing_timestamp
-               FROM telemetry_observations AS o
-               JOIN simulation_runs AS r ON r.id = o.run_id
-               LEFT JOIN secure_runs AS s ON s.run_id = o.run_id
-               LEFT JOIN secure_observations AS v ON v.observation_id = o.id
-               WHERE r.uav_id = ? AND (? IS NULL OR o.run_id = ?)
-                 AND (? IS NULL OR o.message_type = ?)
-               ORDER BY o.id DESC LIMIT ? OFFSET ?""",
-            (uav_id, run_id, run_id, message_type, message_type, *_page(limit, offset)),
+            f"""SELECT o.*, r.uav_id, r.source, s.profile, v.gateway_sequence, v.signing_timestamp
+                FROM telemetry_observations AS o
+                JOIN simulation_runs AS r ON r.id = o.run_id
+                LEFT JOIN secure_runs AS s ON s.run_id = o.run_id
+                LEFT JOIN secure_observations AS v ON v.observation_id = o.id
+                WHERE {where} ORDER BY o.id DESC LIMIT ? OFFSET ?""",
+            (*params, -1 if limit is None else limit, offset),
         )
 
     def telemetry_runs(self, token: str, uav_id: str) -> list[dict[str, object]]:
         with self._authorized(token, "history", uav_id):
             return _records(
                 self.db.execute(
-                    """SELECT id, started_at_utc FROM simulation_runs WHERE uav_id = ?
+                    """SELECT id, started_at_utc, ended_at_utc FROM simulation_runs WHERE uav_id = ?
                        ORDER BY started_at_utc DESC, id DESC LIMIT 100""",
                     (uav_id,),
                 )
@@ -292,6 +305,8 @@ class Identity:
                     "latest": None,
                     "latest_age_ms": None,
                     "metrics": {},
+                    "metric_ages_ms": {},
+                    "battery_state": "unavailable",
                     "sampled_at_ms": now.timestamp() * 1000,
                     "chart_samples": [],
                 }
@@ -335,15 +350,26 @@ class Identity:
                 "source": run["source"],
                 "ended_at_utc": run["ended_at_utc"],
                 "latest": None if latest is None else dict(latest),
-                "latest_age_ms": (
-                    None
-                    if latest is None
-                    else (
-                        now - datetime.fromisoformat(latest["received_at_utc"])
-                    ).total_seconds()
-                    * 1000
-                ),
+                "latest_age_ms": None if latest is None else _age_ms(latest["received_at_utc"], now),
                 "metrics": {row["message_type"]: dict(row) for row in samples},
+                "metric_ages_ms": {
+                    row["message_type"]: _age_ms(row["received_at_utc"], now) for row in samples
+                },
+                "battery_state": _battery_state(
+                    max(
+                        (
+                            metric
+                            for metric in (
+                                _metric(dict(row), now)
+                                for row in samples
+                                if row["message_type"] in ("SYS_STATUS", "BATTERY_STATUS")
+                            )
+                            if _battery_is_valid(metric)
+                        ),
+                        key=_observation_key,
+                        default=None,
+                    )
+                ),
                 "sampled_at_ms": now.timestamp() * 1000,
                 "chart_samples": chart_samples,
             }
@@ -389,6 +415,21 @@ class Identity:
                ORDER BY e.id DESC LIMIT ? OFFSET ?""",
             (uav_id, uav_id, reason, reason, *_page(limit, offset)),
         )
+
+    def _export_security_events(
+        self, uav_id: str | None, reason: str | None, limit: int | None, offset: int
+    ) -> sqlite3.Cursor:
+        _export_page(limit, offset)
+        base = """SELECT e.id, e.at_utc, e.reason, e.run_id, r.uav_id
+                  FROM security_events AS e
+                  LEFT JOIN secure_runs AS s ON s.run_id = e.run_id AND s.fingerprint = e.fingerprint
+                  LEFT JOIN simulation_runs AS r ON r.id = s.run_id
+                  WHERE (? IS NULL OR r.uav_id = ?) AND (? IS NULL OR e.reason = ?)
+                  ORDER BY e.id DESC"""
+        params = (uav_id, uav_id, reason, reason)
+        if limit is None:
+            return self.db.execute(base + " LIMIT -1 OFFSET ?", (*params, offset))
+        return self.db.execute(base + " LIMIT ? OFFSET ?", (*params, limit, offset))
 
     def alerts(
         self,
@@ -507,11 +548,18 @@ class Identity:
         *,
         run_id: str | None = None,
         message_type: str | None = None,
-        limit: int = MAX_HISTORY_LIMIT,
+        limit: int | None = None,
         offset: int = 0,
+        through_id: int | None = None,
     ) -> str:
         with self._authorized(token, "export_telemetry", uav_id):
-            return _csv(self._observations(uav_id, run_id, message_type, limit, offset))
+            _export_page(limit, offset)
+            rows = self._observations(uav_id, run_id, message_type, limit, offset, through_id)
+        # Hold a WAL read snapshot during serialization, after the audit commits.
+        try:
+            return _csv(rows)
+        finally:
+            rows.close()
 
     def export_security(
         self,
@@ -519,11 +567,11 @@ class Identity:
         *,
         uav_id: str | None = None,
         reason: str | None = None,
-        limit: int = MAX_HISTORY_LIMIT,
+        limit: int | None = None,
         offset: int = 0,
     ) -> str:
         with self._authorized(token, "export_security", uav_id):
-            return _csv(self._security_events(uav_id, reason, limit, offset))
+            return _csv(self._export_security_events(uav_id, reason, limit, offset))
 
     @contextmanager
     def _authorized(
@@ -616,12 +664,110 @@ def open_identity(path: Path) -> Iterator[Identity]:
         yield Identity(db)
 
 
+_FRESHNESS_MS = 15_000.0
+_BATTERY_LOW_PCT = 20
+_BATTERY_CRITICAL_PCT = 10
+
+
+def _metric(row: dict[str, object], now: datetime) -> dict[str, object]:
+    """Per-metric freshness from actual observation timestamps (no fabricated values)."""
+    message_type = row.get("message_type")
+    measured_fields = {
+        "HEARTBEAT": ("armed", "mode", "mode_code"),
+        "GLOBAL_POSITION_INT": (
+            "lat_deg",
+            "lon_deg",
+            "altitude_msl_m",
+            "altitude_home_m",
+            "groundspeed_m_s",
+        ),
+        "SYS_STATUS": (
+            "battery_voltage_v",
+            "battery_current_a",
+            "battery_remaining_pct",
+        ),
+        "BATTERY_STATUS": ("battery_current_a", "battery_remaining_pct"),
+    }.get(message_type if isinstance(message_type, str) else "", ())
+    measured = any(_is_measured(row.get(field)) for field in measured_fields)
+    age_ms = _age_ms(row.get("received_at_utc"), now)
+    if not measured or age_ms is None:
+        freshness = "unavailable"
+    elif age_ms < 0:
+        freshness = "clock_mismatch"
+    elif age_ms <= _FRESHNESS_MS:
+        freshness = "fresh"
+    else:
+        freshness = "stale"
+    return {
+        **row,
+        "age_ms": age_ms,
+        "freshness": freshness,
+    }
+
+
+def _is_measured(value: object) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, str) and value == "":
+        return False
+    return not (isinstance(value, float) and not math.isfinite(value))
+
+
+def _age_ms(received: object, now: datetime) -> float | None:
+    if not isinstance(received, str) or now.tzinfo is None or now.utcoffset() is None:
+        return None
+    try:
+        observed = datetime.fromisoformat(received.replace("Z", "+00:00"))
+        if observed.tzinfo is None or observed.utcoffset() is None:
+            return None
+        age_ms = (now - observed.astimezone(UTC)).total_seconds() * 1000
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return age_ms if math.isfinite(age_ms) else None
+
+
+def _battery_state(row: dict[str, object] | None) -> str:
+    """Read-only app warning; not a claim that ArduPilot failsafe has fired."""
+    if not _battery_is_valid(row):
+        return "unavailable"
+    pct = row.get("battery_remaining_pct") if row is not None else None
+    if not isinstance(pct, int) or isinstance(pct, bool):
+        return "unavailable"
+    if pct <= _BATTERY_CRITICAL_PCT:
+        return "critical"
+    if pct <= _BATTERY_LOW_PCT:
+        return "low"
+    return "ok"
+
+
+def _battery_is_valid(row: dict[str, object] | None) -> bool:
+    if row is None or row.get("freshness") != "fresh":
+        return False
+    pct = row.get("battery_remaining_pct")
+    return isinstance(pct, int) and not isinstance(pct, bool) and 0 <= pct <= 100
+
+
+def _observation_key(row: dict[str, object]) -> tuple[str, int]:
+    row_id = row.get("id")
+    return (
+        str(row.get("received_at_utc") or ""),
+        row_id if isinstance(row_id, int) and not isinstance(row_id, bool) else 0,
+    )
+
+
 def _page(limit: int, offset: int) -> tuple[int, int]:
     if type(limit) is not int or not 1 <= limit <= MAX_HISTORY_LIMIT:
         raise ValueError(f"Limit must be between 1 and {MAX_HISTORY_LIMIT}")
     if type(offset) is not int or not 0 <= offset < 1 << 63:
         raise ValueError("Offset must be a nonnegative SQLite integer")
     return limit, offset
+
+
+def _export_page(limit: int | None, offset: int) -> None:
+    if limit is not None and (type(limit) is not int or not 1 <= limit < 1 << 63):
+        raise ValueError("Limit must be a positive SQLite integer")
+    if type(offset) is not int or not 0 <= offset < 1 << 63:
+        raise ValueError("Offset must be a nonnegative SQLite integer")
 
 
 def _records(cursor: sqlite3.Cursor) -> list[dict[str, object]]:
