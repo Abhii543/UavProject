@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ {'/': 'Overview', '/history': 'Telemetry history', '/security': 'Security', '/administration': 'Administration'}[page] if role else 'Sign in' }} | Sentinel UAV</title>
+  <link rel="stylesheet" href="/static/gcs.css">
+  {% if role and page in ['/', '/history'] %}
+  <script src="/static/plotly-basic.min.js" defer></script>
+  {% endif %}
+  <script src="/static/gcs.js" defer></script>
+</head>
+<body data-page="{{ page }}" data-role="{{ role }}">
+{% if not role %}
+<main class="login-shell">
+  <section class="login-card panel" aria-labelledby="login-title">
+    <div class="brand"><span class="brand-mark" aria-hidden="true">◈</span><div>SENTINEL UAV<small>GROUND CONTROL STATION</small></div></div>
+    <div class="eyebrow">LOCAL SIMULATION</div>
+    <h1 id="login-title">Sign in</h1>
+    <p class="muted">Access the receive-only ground control station.</p>
+    <form id="login" method="post" class="stack">
+      <label>Username<input name="username" autocomplete="username" maxlength="64" required></label>
+      <label>Password<input name="password" type="password" autocomplete="current-password" maxlength="256" required></label>
+      <button class="primary" type="submit">Sign in</button>
+    </form>
+    <p class="feedback" id="feedback" role="status"></p>
+  </section>
+</main>
+{% else %}
+<a class="skip" href="#main">Skip to content</a>
+<div class="shell">
+  <aside class="rail">
+    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">◈</span><div>SENTINEL UAV<small>GROUND CONTROL STATION</small></div></a>
+    <nav aria-label="Main navigation">
+      {% for path, glyph, name in [('/', '◫', 'Overview'), ('/history', '⌁', 'Telemetry history'), ('/security', '◇', 'Security'), ('/administration', '≡', 'Administration')] %}
+      {% if path in ['/', '/history'] or (path == '/security' and role != 'viewer') or (path == '/administration' and role == 'administrator') %}
+      <a href="{{ path }}"{% if path == page %} aria-current="page"{% endif %}><span aria-hidden="true">{{ glyph }}</span>{{ name }}</a>
+      {% endif %}
+      {% endfor %}
+    </nav>
+    <div class="rail-footer"><span class="dot"></span> Receive-only simulation</div>
+  </aside>
+  <div class="workspace">
+    <header class="topbar">
+      <div class="account"><strong>{{ username }}</strong><span>{{ role|capitalize }}</span></div>
+      <button id="logout" data-csrf="{{ csrf }}" type="button">Sign out</button>
+    </header>
+    <main id="main">
+      <div class="page-head">
+        <div>
+          {% if page == '/' %}
+          <div class="eyebrow">FLIGHT MONITOR</div><h1>Overview</h1><p>Track flight telemetry and verify its provenance.</p>
+          {% elif page == '/history' %}
+          <div class="eyebrow">FLIGHT RECORDS</div><h1>Telemetry history</h1><p>Inspect stored observations by run and message type.</p>
+          {% elif page == '/security' %}
+          <div class="eyebrow">SECURITY MONITORING</div><h1>Security</h1><p>Review recorded events, alerts, and incidents.</p>
+          {% else %}
+          <div class="eyebrow">ACCESS CONTROL</div><h1>Administration</h1><p>Manage local accounts, simulated UAVs, and assignments.</p>
+          {% endif %}
+        </div>
+        <label class="scope">UAV
+          <select id="uav">
+            {% if page == '/security' and role == 'administrator' %}<option value="">All UAVs and system events</option>{% endif %}
+            {% for uav in uavs %}
+            <option value="{{ uav.uav_id }}" data-suspended="{{ uav.suspended }}">{{ uav.display_name }}{% if uav.suspended %} (suspended){% endif %}</option>
+            {% else %}
+            {% if page != '/security' or role != 'administrator' %}<option value="">No UAVs available</option>{% endif %}
+            {% endfor %}
+          </select>
+        </label>
+      </div>
+      <p id="feedback" class="feedback" role="status"></p>
+      {% if page == '/' %}
+      {% set first = uavs|first if uavs else none %}
+      <div class="status-strip panel">
+        <div><span>Gateway connection</span><strong id="connection" class="pill" data-tone="neutral">Loading…</strong></div>
+        <div><span>Telemetry freshness</span><strong id="freshness" class="pill">—</strong></div>
+        <div><span>Source</span><strong id="source">—</strong></div>
+        <div><span>Last observation · UTC</span><time id="received">{{ first.last_received_at_utc or '—' if first and not first.suspended else '—' }}</time></div>
+      </div>
+      <section class="metrics" aria-label="Flight telemetry">
+        {% for id, label, unit in [('altitude', 'Altitude', 'Above home · m'), ('battery', 'Battery', 'Remaining · %'), ('coordinates', 'Coordinates', 'Latitude / longitude'), ('mode', 'Flight mode', 'Heartbeat'), ('armed', 'Armed status', 'Heartbeat')] %}
+        <article class="panel metric"><h2>{{ label }}</h2><strong id="{{ id }}">—</strong><span>{{ unit }}</span></article>
+        {% endfor %}
+      </section>
+      <div class="overview-grid">
+        <section class="panel section chart-panel">
+          <h2>Telemetry trends</h2><p class="muted">Recent observations from the selected run</p>
+          <p id="chart-state" role="status">Waiting for telemetry…</p>
+          <div id="chart" aria-label="Altitude and battery over observation time" hidden></div>
+        </section>
+        <section class="panel section">
+          <h2>Communication security</h2><p class="muted">Evidence for the latest observation</p>
+          <dl class="evidence">
+            <div><dt>MAVLink authentication</dt><dd id="authentication">—</dd></div>
+            <div><dt>Gateway transport</dt><dd id="transport">—</dd></div>
+            <div><dt>Intake profile</dt><dd id="profile">—</dd></div>
+            <div><dt>Run ID</dt><dd id="run" class="mono">—</dd></div>
+          </dl>
+        </section>
+      </div>
+      {% elif page == '/history' %}
+      <section class="panel section">
+        <h2>Filter observations</h2>
+        <form id="filters" class="form-row">
+          <label>Run ID<input name="run_id" maxlength="128" placeholder="All runs"></label>
+          <label>Message type<select name="message_type"><option value="">All types</option>{% for kind in ['HEARTBEAT', 'GLOBAL_POSITION_INT', 'SYS_STATUS', 'BATTERY_STATUS'] %}<option>{{ kind }}</option>{% endfor %}</select></label>
+          <button class="primary" type="submit">Apply filters</button>
+          {% if role == 'administrator' %}<a class="button" id="export" hidden>Export CSV</a>{% endif %}
+        </form>
+      </section>
+      <section class="panel section chart-panel">
+        <h2>Observation trends</h2><p class="muted">Altitude and battery on the current page, grouped by run</p>
+        <p id="chart-state" role="status">Loading…</p>
+        <div id="chart" aria-label="Filtered altitude and battery over observation time" hidden></div>
+      </section>
+      <section class="panel section">
+        <div class="section-head"><h2>Observations</h2><div class="pager"><button id="previous" type="button" disabled>Previous</button><span id="page-number">Page 1</span><button id="next" type="button" disabled>Next</button></div></div>
+        <div id="history" class="table-wrap">Loading…</div>
+      </section>
+      {% elif page == '/security' %}
+      <section class="security-counts" aria-label="Alert counts by severity">
+        {% for level in ['critical', 'warning', 'informational'] %}
+        <article class="panel metric"><h2>{{ level|capitalize }} alerts</h2><strong id="{{ level }}" data-tone="{{ level }}">—</strong></article>
+        {% endfor %}
+      </section>
+      <section class="panel section">
+        <div class="section-head"><h2>Recent alerts</h2><label>Severity<select id="severity"><option value="">All severities</option>{% for level in ['critical', 'warning', 'informational'] %}<option value="{{ level }}">{{ level|capitalize }}</option>{% endfor %}</select></label></div>
+        <div id="alerts" class="table-wrap">Loading…</div>
+      </section>
+      <section class="panel section"><h2>Incidents</h2>
+        <form id="incident-form" class="form-row" hidden>
+          <label>Alert ID<input name="alert_id" readonly></label>
+          <label>Incident note<input name="note" maxlength="1000"></label>
+          <button class="primary" type="submit">Create incident</button>
+        </form>
+        <div id="incidents" class="table-wrap">Loading…</div>
+      </section>
+      <section class="panel section"><h2>Recent transport events</h2><div id="events" class="table-wrap">Loading…</div></section>
+      {% if role == 'administrator' %}
+      <details class="panel section"><summary>Recent access audit</summary><div id="audit" class="table-wrap">Open to load audit records.</div></details>
+      {% endif %}
+      {% else %}
+      <div class="admin-grid">
+        <section class="panel section"><h2>Users</h2>
+          <form id="create-user" class="form-row">
+            <label>Username<input name="username" maxlength="64" required></label>
+            <label>Password<input type="password" name="password" autocomplete="new-password" minlength="12" maxlength="256" required></label>
+            <label>Role<select name="role"><option value="viewer">Viewer</option><option value="operator">Operator</option><option value="administrator">Administrator</option></select></label>
+            <button class="primary" type="submit">Create user</button>
+          </form>
+          <div id="users" class="table-wrap">Loading…</div>
+        </section>
+        <section class="panel section"><h2>UAV registry</h2>
+          <form id="create-uav" class="form-row">
+            <label>UAV ID<input name="uav_id" maxlength="64" required></label>
+            <button class="primary" type="submit">Register UAV</button>
+          </form>
+          <div id="devices" class="table-wrap">Loading…</div>
+          <form id="assign-uav" class="form-row" hidden>
+            <label>Assign user<select name="username" required></select></label>
+            <button type="submit">Assign</button>
+          </form>
+          <button id="suspend" type="button" hidden></button>
+        </section>
+      </div>
+      {% endif %}
+    </main>
+    <footer class="footer">SENTINEL UAV <span>·</span> Local ground control station</footer>
+  </div>
+</div>
+{% endif %}
+</body>
+</html>

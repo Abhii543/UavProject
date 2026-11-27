@@ -1,0 +1,548 @@
+"""Run the local HTTPS and secure telemetry backend."""
+
+import argparse
+import asyncio
+import sqlite3
+import sys
+from collections.abc import AsyncIterator, Awaitable, Callable
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
+from hashlib import sha256
+from pathlib import Path
+from secrets import compare_digest
+from typing import Annotated, Literal, TypeVar
+
+import uvicorn
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi import Path as ApiPath
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel, Field
+
+from sentinel_uav.identity import (
+    SESSION_LIFETIME,
+    Identity,
+    SessionExpired,
+    open_identity,
+)
+from sentinel_uav.runtime import resolve_runtime_directory
+from sentinel_uav.secure.intake import IntakeServer
+from sentinel_uav.secure.pki import browser_credentials, initialize_browser_https
+from sentinel_uav.telemetry.store import MAX_HISTORY_LIMIT
+
+_T = TypeVar("_T")
+_COOKIE = "__Host-sentinel_session"
+_LIMIT = Annotated[int, Query(ge=1, le=MAX_HISTORY_LIMIT)]
+_OFFSET = Annotated[int, Query(ge=0, lt=1 << 63)]
+_FILTER = Annotated[str | None, Query(min_length=1, max_length=128)]
+_LABEL = Annotated[str, Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$")]
+_TEMPLATES = Jinja2Templates(directory=Path(__file__).with_name("templates"))
+
+
+class Login(BaseModel):
+    username: _LABEL
+    password: Annotated[str, Field(min_length=1, max_length=256)]
+
+
+class NewUser(Login):
+    role: Literal["administrator", "operator", "viewer"]
+
+
+class NewDevice(BaseModel):
+    uav_id: _LABEL
+
+
+class Assignment(BaseModel):
+    username: _LABEL
+
+
+class DeviceState(BaseModel):
+    suspended: Annotated[bool, Field(strict=True)]
+
+
+_IncidentNote = Annotated[str, Field(max_length=1000)]
+
+
+class NewIncident(BaseModel):
+    alert_id: Annotated[
+        str, Field(pattern=r"^(transport|identity|telemetry):[1-9][0-9]{0,18}$")
+    ]
+    note: _IncidentNote = ""
+
+
+class IncidentUpdate(BaseModel):
+    status: Literal["open", "acknowledged", "resolved"]
+    note: _IncidentNote | None = None
+
+
+def _csrf(token: str) -> str:
+    return sha256(b"sentinel-uav csrf\0" + token.encode()).hexdigest()
+
+
+def _session_token(request: Request) -> str:
+    token = request.cookies.get(_COOKIE)
+    if not token:
+        raise HTTPException(401, "Sign in required")
+    return token
+
+
+def _write_token(
+    request: Request, token: Annotated[str, Depends(_session_token)]
+) -> str:
+    headers = request.headers.getlist("x-csrf-token")
+    if len(headers) != 1 or not compare_digest(
+        headers[0].encode(), _csrf(token).encode()
+    ):
+        raise HTTPException(403, "Invalid CSRF token")
+    return token
+
+
+_Session = Annotated[str, Depends(_session_token)]
+_WriteSession = Annotated[str, Depends(_write_token)]
+
+
+def create_app(
+    runtime_dir: Path,
+    *,
+    port: int = 8443,
+    intake_port: int = 9443,
+    on_intake_failure: Callable[[], None] | None = None,
+) -> FastAPI:
+    runtime = resolve_runtime_directory(runtime_dir)
+    authorities = {
+        host if port == 443 else f"{host}:{port}" for host in ("localhost", "127.0.0.1")
+    }
+    database: ThreadPoolExecutor
+    identity: Identity
+    intake: IntakeServer
+
+    async def monitor() -> None:
+        while not intake.failed.is_set():
+            await asyncio.sleep(0.25)
+        if on_intake_failure is not None:
+            on_intake_failure()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        nonlocal database, identity, intake
+        loop = asyncio.get_running_loop()
+        with (
+            IntakeServer(runtime, port=intake_port) as intake,
+            ThreadPoolExecutor(
+                max_workers=1, thread_name_prefix="backend-db"
+            ) as database,
+        ):
+            context = open_identity(runtime)
+            identity = await loop.run_in_executor(database, context.__enter__)
+            app.state.intake = intake
+            watcher = asyncio.create_task(monitor())
+            try:
+                yield
+            finally:
+                watcher.cancel()
+                await asyncio.gather(watcher, return_exceptions=True)
+                await loop.run_in_executor(database, context.__exit__, None, None, None)
+
+    async def call(operation: Callable[[Identity], _T]) -> _T:
+        try:
+            return await asyncio.get_running_loop().run_in_executor(
+                database, operation, identity
+            )
+        except SessionExpired as error:
+            raise HTTPException(401, "Sign in required") from error
+        except PermissionError as error:
+            raise HTTPException(403, "Access denied") from error
+        except sqlite3.IntegrityError as error:
+            raise HTTPException(409, "Record conflicts with existing data") from error
+        except sqlite3.Error as error:
+            raise HTTPException(503, "Local storage unavailable") from error
+        except ValueError as error:
+            raise HTTPException(422, "Invalid request") from error
+
+    app = FastAPI(
+        title="Sentinel UAV",
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+        redirect_slashes=False,
+    )
+    app.mount("/static", StaticFiles(directory=Path(__file__).with_name("static")))
+
+    @app.middleware("http")
+    async def browser_boundary(
+        request: Request,
+        call_next: Callable[[Request], Awaitable[Response]],
+    ) -> Response:
+        hosts = request.headers.getlist("host")
+        host = hosts[0].lower() if len(hosts) == 1 else ""
+        response: Response
+        if request.url.scheme != "https" or host not in authorities:
+            response = JSONResponse(
+                {"detail": "Loopback HTTPS required"}, status_code=400
+            )
+        elif request.method not in ("GET", "HEAD", "OPTIONS") and (
+            request.headers.getlist("origin") != [f"https://{host}"]
+        ):
+            response = JSONResponse(
+                {"detail": "Same-origin request required"}, status_code=403
+            )
+        elif intake.failed.is_set():
+            response = JSONResponse(
+                {"detail": "Local intake unavailable"}, status_code=503
+            )
+        else:
+            response = await call_next(request)
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(
+        _request: Request, _error: RequestValidationError
+    ) -> JSONResponse:
+        # FastAPI's default validation response can include submitted passwords.
+        return JSONResponse({"detail": "Invalid request"}, status_code=422)
+
+    @app.get("/", response_class=HTMLResponse)
+    @app.get("/history", response_class=HTMLResponse)
+    @app.get("/security", response_class=HTMLResponse)
+    @app.get("/administration", response_class=HTMLResponse)
+    async def status_page(request: Request) -> Response:
+        token = request.cookies.get(_COOKIE)
+        account = None
+        if token:
+            try:
+                account = await call(lambda service: service.session(token))
+            except HTTPException as error:
+                if error.status_code != 401:
+                    raise
+        page = request.url.path
+        if account is None and page != "/":
+            return RedirectResponse("/", status_code=303)
+        username, role = account or ("", "")
+        if (page == "/security" and role == "viewer") or (
+            page == "/administration" and role != "administrator"
+        ):
+            raise HTTPException(403, "Access denied")
+        uavs = (
+            await call(lambda service: service.uav_status(token))
+            if token and account
+            else []
+        )
+        response = _TEMPLATES.TemplateResponse(
+            request=request,
+            name="status.html",
+            context={
+                "uavs": uavs,
+                "username": username,
+                "role": role,
+                "page": page,
+                "csrf": _csrf(token) if token and account else "",
+            },
+        )
+        plotly_styles = " 'unsafe-inline'" if role and page in {"/", "/history"} else ""
+        response.headers["Content-Security-Policy"] = (
+            f"default-src 'none'; script-src 'self'; style-src 'self'{plotly_styles}; "
+            "connect-src 'self'; img-src data:; "
+            "form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
+        )
+        return response
+
+    @app.post("/api/login")
+    async def login(body: Login, response: Response) -> dict[str, str]:
+        try:
+            token = await call(
+                lambda service: service.login(body.username, body.password)
+            )
+        except HTTPException as error:
+            if error.status_code == 403:
+                raise HTTPException(401, "Invalid credentials") from error
+            raise
+        response.set_cookie(
+            _COOKIE,
+            token,
+            max_age=int(SESSION_LIFETIME.total_seconds()),
+            path="/",
+            secure=True,
+            httponly=True,
+            samesite="strict",
+        )
+        return {"csrf_token": _csrf(token)}
+
+    @app.get("/api/session")
+    async def session(token: _Session) -> dict[str, str]:
+        username, role = await call(lambda service: service.session(token))
+        return {"username": username, "role": role, "csrf_token": _csrf(token)}
+
+    @app.post("/api/logout", status_code=204)
+    async def logout(token: _WriteSession) -> Response:
+        await call(lambda service: service.logout(token))
+        response = Response(status_code=204)
+        response.delete_cookie(
+            _COOKIE, path="/", secure=True, httponly=True, samesite="strict"
+        )
+        return response
+
+    @app.get("/api/uavs")
+    async def uav_status(token: _Session) -> list[dict[str, object]]:
+        return await call(lambda service: service.uav_status(token))
+
+    @app.get("/api/uavs/{uav_id}/telemetry/latest")
+    async def latest(token: _Session, uav_id: str) -> dict[str, object] | None:
+        rows = await call(
+            lambda service: service.observations(token, uav_id, live=True, limit=1)
+        )
+        return next(iter(rows), None)
+
+    @app.get("/api/uavs/{uav_id}/telemetry/history")
+    async def history(
+        token: _Session,
+        uav_id: str,
+        run_id: _FILTER = None,
+        message_type: _FILTER = None,
+        limit: _LIMIT = 20,
+        offset: _OFFSET = 0,
+    ) -> list[dict[str, object]]:
+        return await call(
+            lambda service: service.observations(
+                token,
+                uav_id,
+                run_id=run_id,
+                message_type=message_type,
+                limit=limit,
+                offset=offset,
+            )
+        )
+
+    @app.get("/api/uavs/{uav_id}/telemetry/snapshot")
+    async def snapshot(token: _Session, uav_id: str) -> dict[str, object]:
+        data = await call(lambda service: service.telemetry_snapshot(token, uav_id))
+        run_id = data["run_id"]
+        connected = (
+            isinstance(run_id, str)
+            and data.get("ended_at_utc") is None
+            and intake.run_connected(run_id)
+        )
+        return {**data, "connection": "connected" if connected else "disconnected"}
+
+    @app.get("/api/uavs/{uav_id}/telemetry/export")
+    async def export_history(
+        token: _Session,
+        uav_id: str,
+        run_id: _FILTER = None,
+        message_type: _FILTER = None,
+        limit: _LIMIT = MAX_HISTORY_LIMIT,
+        offset: _OFFSET = 0,
+    ) -> Response:
+        csv = await call(
+            lambda service: service.export_telemetry(
+                token,
+                uav_id,
+                run_id=run_id,
+                message_type=message_type,
+                limit=limit,
+                offset=offset,
+            )
+        )
+        return Response(
+            csv,
+            media_type="text/csv",
+            headers={
+                "Content-Disposition": 'attachment; filename="sentinel-telemetry.csv"'
+            },
+        )
+
+    @app.get("/api/users")
+    async def users(token: _Session) -> list[dict[str, object]]:
+        return await call(lambda service: service.users(token))
+
+    @app.post("/api/users", status_code=201)
+    async def register_user(token: _WriteSession, body: NewUser) -> dict[str, str]:
+        await call(
+            lambda service: service.register_user(
+                token,
+                body.username,
+                body.password,
+                body.role,
+            )
+        )
+        return {"username": body.username, "role": body.role}
+
+    @app.get("/api/devices")
+    async def devices(
+        token: _Session, uav_id: Annotated[str, Query(min_length=1, max_length=128)]
+    ) -> list[dict[str, object]]:
+        return await call(lambda service: service.devices(token, uav_id))
+
+    @app.post("/api/devices", status_code=201)
+    async def register_device(token: _WriteSession, body: NewDevice) -> dict[str, str]:
+        await call(lambda service: service.register_uav(token, body.uav_id))
+        return {"uav_id": body.uav_id}
+
+    @app.post("/api/devices/{uav_id}/assignments", status_code=204)
+    async def assign(token: _WriteSession, uav_id: str, body: Assignment) -> Response:
+        await call(lambda service: service.assign_uav(token, uav_id, body.username))
+        return Response(status_code=204)
+
+    @app.patch("/api/devices/{uav_id}", status_code=204)
+    async def set_device_state(
+        token: _WriteSession, uav_id: str, body: DeviceState
+    ) -> Response:
+        await call(
+            lambda service: service.suspend_uav(token, uav_id, suspended=body.suspended)
+        )
+        return Response(status_code=204)
+
+    @app.get("/api/security-events")
+    async def security_events(
+        token: _Session,
+        uav_id: _FILTER = None,
+        reason: _FILTER = None,
+        limit: _LIMIT = 20,
+        offset: _OFFSET = 0,
+    ) -> list[dict[str, object]]:
+        return await call(
+            lambda service: service.security_events(
+                token,
+                uav_id=uav_id,
+                reason=reason,
+                limit=limit,
+                offset=offset,
+            )
+        )
+
+    @app.get("/api/alerts")
+    async def alerts(
+        token: _Session,
+        uav_id: _FILTER = None,
+        limit: _LIMIT = 20,
+        offset: _OFFSET = 0,
+        severity: Literal["informational", "warning", "critical"] | None = None,
+    ) -> list[dict[str, object]]:
+        return await call(
+            lambda service: service.alerts(token, uav_id, limit, offset, severity)
+        )
+
+    @app.get("/api/incidents")
+    async def incidents(
+        token: _Session, uav_id: _FILTER = None, limit: _LIMIT = 20, offset: _OFFSET = 0
+    ) -> list[dict[str, object]]:
+        return await call(
+            lambda service: service.incidents(token, uav_id, limit, offset)
+        )
+
+    @app.get("/api/monitoring/summary")
+    async def monitoring_summary(
+        token: _Session, uav_id: _FILTER = None
+    ) -> dict[str, dict[str, int]]:
+        return await call(lambda service: service.monitoring_summary(token, uav_id))
+
+    @app.post("/api/incidents", status_code=201)
+    async def create_incident(
+        body: NewIncident, token: _WriteSession, uav_id: _FILTER = None
+    ) -> dict[str, int]:
+        incident_id = await call(
+            lambda service: service.create_incident(
+                token, uav_id, body.alert_id, body.note
+            )
+        )
+        if incident_id is None:
+            raise HTTPException(404, "Alert not found")
+        return {"id": incident_id}
+
+    @app.patch("/api/incidents/{incident_id}", status_code=204)
+    async def update_incident(
+        incident_id: Annotated[int, ApiPath(gt=0, lt=1 << 63)],
+        body: IncidentUpdate,
+        token: _WriteSession,
+        uav_id: _FILTER = None,
+    ) -> Response:
+        updated = await call(
+            lambda service: service.update_incident(
+                token, uav_id, incident_id, body.status, body.note
+            )
+        )
+        if not updated:
+            raise HTTPException(404, "Incident not found")
+        return Response(status_code=204)
+
+    @app.get("/api/audit")
+    async def audit(
+        token: _Session, action: _FILTER = None, limit: _LIMIT = 20, offset: _OFFSET = 0
+    ) -> list[dict[str, object]]:
+        return await call(
+            lambda service: service.audit_history(
+                token, action=action, limit=limit, offset=offset, global_audit=True
+            )
+        )
+
+    return app
+
+
+def _port(value: str) -> int:
+    port = int(value)
+    if not 1 <= port <= 65535:
+        raise argparse.ArgumentTypeError("Port must be between 1 and 65535")
+    return port
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    init = commands.add_parser(
+        "init-https", help="Create private browser HTTPS credentials"
+    )
+    init.add_argument("--runtime-dir", type=Path, required=True)
+    serve = commands.add_parser("serve", help="Start HTTPS and mTLS intake together")
+    serve.add_argument("--runtime-dir", type=Path, required=True)
+    serve.add_argument("--port", type=_port, default=8443)
+    serve.add_argument("--intake-port", type=_port, default=9443)
+    args = parser.parse_args()
+    try:
+        runtime = resolve_runtime_directory(args.runtime_dir)
+        if args.command == "init-https":
+            ca = initialize_browser_https(runtime)
+            print(f"Browser CA: {ca}\nSHA-256: {sha256(ca.read_bytes()).hexdigest()}")
+            return 0
+        cert, key = browser_credentials(runtime)
+        intake_failed = False
+
+        def stop_on_failure() -> None:
+            nonlocal intake_failed
+            intake_failed = True
+            print("Local intake listener failed", file=sys.stderr)
+            server.should_exit = True
+
+        app = create_app(
+            runtime,
+            port=args.port,
+            intake_port=args.intake_port,
+            on_intake_failure=stop_on_failure,
+        )
+        server = uvicorn.Server(
+            uvicorn.Config(
+                app,
+                host="127.0.0.1",
+                port=args.port,
+                workers=1,
+                reload=False,
+                ssl_certfile=str(cert),
+                ssl_keyfile=str(key),
+                proxy_headers=False,
+                limit_concurrency=32,
+                timeout_graceful_shutdown=10,
+            )
+        )
+        server.run()
+        return 0 if server.started and not intake_failed else 1
+    except (OSError, RuntimeError, ValueError) as error:
+        print(f"Backend error: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,23 @@
+diff --git a/libraries/GCS_MAVLink/GCS_Common.cpp b/libraries/GCS_MAVLink/GCS_Common.cpp
+--- a/libraries/GCS_MAVLink/GCS_Common.cpp
++++ b/libraries/GCS_MAVLink/GCS_Common.cpp
+@@ -3200,5 +3200,19 @@
+ void GCS_MAVLINK::send_heartbeat() const
+ {
++#if CONFIG_HAL_BOARD == HAL_BOARD_SITL && AP_MAVLINK_SIGNING_ENABLED
++    // Simulated GPS follows simulation time, which can lag host UTC.
++    const mavlink_status_t *status = mavlink_get_channel_status(chan);
++    if (status && status->signing) {
++        constexpr uint64_t epoch_us = 1420070400ULL * 1000000ULL;
++        const uint64_t now_us = hal.util->get_hw_rtc();
++        if (now_us > epoch_us) {
++            const uint64_t ticks = (now_us - epoch_us) / 10;
++            if (ticks > status->signing->timestamp) {
++                status->signing->timestamp = ticks;
++            }
++        }
++    }
++#endif
+     mavlink_msg_heartbeat_send(
+         chan,
+         gcs().frame_type(),
