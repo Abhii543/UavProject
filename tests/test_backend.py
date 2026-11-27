@@ -134,8 +134,11 @@ def test_api_roles_and_uav_scope(
         browser.get("/api/devices?uav_id=copter").json()[0]["gateway_id"] == "gateway"
     )
     assert browser.get("/api/devices?uav_id=other").status_code == users
-    for resource in ("latest", "history"):
+    for resource in ("latest", "history", "history?view=runs"):
         assert browser.get(f"/api/uavs/other/telemetry/{resource}").status_code == users
+    assert browser.get(
+        "/api/uavs/other/telemetry/history?view=chart&run_id=unknown"
+    ).status_code == (404 if role == "administrator" else 403)
     assert (
         browser.get("/api/uavs/copter/telemetry/history?limit=1001").status_code == 422
     )
@@ -298,11 +301,13 @@ def test_live_chart_window_and_cursor(browser: TestClient, lab: Path) -> None:
             db.commit()
         path = "/api/uavs/copter/telemetry/snapshot"
         snapshot = browser.get(path).json()
-        altitude, battery = snapshot["chart_samples"]
+        altitude, battery, missing = snapshot["chart_samples"]
         assert altitude["altitude_home_m"] == 10.0
         assert altitude["battery_remaining_pct"] is None
         assert battery["altitude_home_m"] is None
         assert battery["battery_remaining_pct"] == 0
+        assert missing["message_type"] == "GLOBAL_POSITION_INT"
+        assert missing["altitude_home_m"] is None
         assert (
             altitude["received_at_utc"]
             == battery["received_at_utc"]
@@ -311,7 +316,8 @@ def test_live_chart_window_and_cursor(browser: TestClient, lab: Path) -> None:
         assert snapshot["sampled_at_ms"] >= observed_at.timestamp() * 1000
         assert browser.get(f"{path}?after_id={altitude['id']}").json()[
             "chart_samples"
-        ] == [battery]
+        ] == [battery, missing]
+        assert browser.get(f"{path}?include_chart=false").json()["chart_samples"] == []
         assert (
             browser.get(f"{path}?after_id={snapshot['latest']['id']}").json()[
                 "chart_samples"
@@ -319,6 +325,35 @@ def test_live_chart_window_and_cursor(browser: TestClient, lab: Path) -> None:
             == []
         )
         assert browser.get(f"{path}?after_id=-1").status_code == 422
+        history = "/api/uavs/copter/telemetry/history"
+        assert browser.get(f"{history}?view=runs").json()[0]["id"] == run_id
+        chart = browser.get(f"{history}?view=chart&run_id={run_id}&seconds=300").json()
+        points = chart["series"]["altitude_home_m"]
+        assert [point["value"] for point in points] == [0.0, 10.0]
+        assert points[0]["segment"] != points[1]["segment"]
+        assert chart["series"]["battery_remaining_pct"][0]["value"] == 0
+        filtered = browser.get(
+            history, params={"view": "chart", "run_id": run_id, "message_type": "SYS_STATUS"}
+        ).json()["series"]
+        assert not filtered["altitude_home_m"]
+        assert [point["value"] for point in filtered["battery_remaining_pct"]] == [0]
+        manual = browser.get(
+            history,
+            params={
+                "view": "chart",
+                "run_id": run_id,
+                "start": (observed_at - timedelta(seconds=10)).isoformat(),
+                "end": observed_at.isoformat(),
+            },
+        ).json()
+        assert [point["value"] for point in manual["series"]["altitude_home_m"]] == [
+            10.0
+        ]
+        assert (
+            browser.get(f"{history}?view=chart&run_id={run_id}&seconds=10").status_code
+            == 422
+        )
+        assert browser.get(f"{history}?view=chart&run_id=missing").status_code == 404
 
 
 def test_real_https_and_intake_shutdown(lab: Path) -> None:

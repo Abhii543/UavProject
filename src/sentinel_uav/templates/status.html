@@ -1,3 +1,17 @@
+{% macro chart_controls(overview) %}
+<div class="form-row">
+  {% if overview %}<label>Run<select id="chart-run"><option value="">Current run</option></select></label>{% endif %}
+  <label>Time range<select id="chart-range">
+    <option value="60">Last 60 seconds</option>
+    <option value="300">Last 5 minutes</option>
+    <option value="900">Last 15 minutes</option>
+    <option value="full">Full Run</option>
+    <option value="custom" hidden>Custom range</option>
+  </select></label>
+  {% if not overview %}<button id="chart-pause" type="button">Pause Live</button>{% endif %}
+  <button id="chart-follow" type="button" disabled>Follow Live</button>
+</div>
+{% endmacro -%}
 <!doctype html>
 <html lang="en">
 <head>
@@ -86,8 +100,8 @@
       <div class="overview-grid">
         <section class="panel section chart-panel">
           <div class="section-head">
-            <div><h2>Telemetry trends</h2><p class="muted">Last 60 seconds of observations</p></div>
-            <button id="chart-follow" type="button" disabled>Follow live</button>
+            <div><h2>Telemetry trends</h2><p id="chart-view" class="muted">Live · Last 60 seconds</p></div>
+            {{ chart_controls(true) }}
           </div>
           <p id="chart-state" role="status">Waiting for telemetry…</p>
           <div id="chart" aria-label="Altitude and battery over observation time" hidden></div>
@@ -106,16 +120,20 @@
       <section class="panel section">
         <h2>Filter observations</h2>
         <form id="filters" class="form-row">
-          <label>Run ID<input name="run_id" maxlength="128" placeholder="All runs"></label>
+          <label>Run ID<input name="run_id" list="history-runs" maxlength="128" placeholder="Latest run"></label>
+          <datalist id="history-runs"></datalist>
           <label>Message type<select name="message_type"><option value="">All types</option>{% for kind in ['HEARTBEAT', 'GLOBAL_POSITION_INT', 'SYS_STATUS', 'BATTERY_STATUS'] %}<option>{{ kind }}</option>{% endfor %}</select></label>
           <button class="primary" type="submit">Apply filters</button>
           {% if role == 'administrator' %}<a class="button" id="export" hidden>Export CSV</a>{% endif %}
         </form>
       </section>
       <section class="panel section chart-panel">
-        <h2>Observation trends</h2><p class="muted">Altitude and battery on the current page, grouped by run</p>
+        <div class="section-head">
+          <div><h2>Observation trends</h2><p id="chart-view" class="muted">Live · Last 60 seconds</p></div>
+          {{ chart_controls(false) }}
+        </div>
         <p id="chart-state" role="status">Loading…</p>
-        <div id="chart" aria-label="Filtered altitude and battery over observation time" hidden></div>
+        <div id="chart" aria-label="Filtered telemetry over observation time" hidden></div>
       </section>
       <section class="panel section">
         <div class="section-head"><h2>Observations</h2><div class="pager"><button id="previous" type="button" disabled>Previous</button><span id="page-number">Page 1</span><button id="next" type="button" disabled>Next</button></div></div>

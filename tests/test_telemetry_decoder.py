@@ -124,15 +124,28 @@ def test_normalizes_battery_and_preserves_sentinels_and_zero() -> None:
     secondary = mavlink.MAVLink_battery_status_message(
         1, 0, 0, 32767, [65535] * 10, 444, -1, -1, 21
     ).pack(mav)
+    depleted_system = mavlink.MAVLink_sys_status_message(
+        0, 0, 0, 0, 12312, 2875, 0, 0, 0, 0, 0, 0, 0
+    ).pack(mav)
+    unknown_battery = mavlink.MAVLink_battery_status_message(
+        0, 0, 0, 32767, [65535] * 10, -1, -1, -1, -1
+    ).pack(mav)
 
-    result = decode_datagram(system + primary + secondary, RECEIVED_AT, 1, 1)
+    result = decode_datagram(
+        system + primary + secondary + depleted_system + unknown_battery,
+        RECEIVED_AT, 1, 1,
+    )
 
-    status, battery = [frame.observation for frame in result.frames]
+    status, battery, depleted, unknown = [frame.observation for frame in result.frames]
     assert status.battery_voltage_v is None
     assert status.battery_current_a == 0.0
     assert status.battery_remaining_pct is None
     assert battery.battery_current_a == 1.23
     assert battery.battery_remaining_pct == 0
+    assert depleted.battery_voltage_v == 12.312
+    assert depleted.battery_remaining_pct == 0
+    assert unknown.battery_remaining_pct is None
+    assert unknown.battery_current_a is None
     assert result.unsupported == 1
 
 

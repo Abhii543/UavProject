@@ -18,6 +18,50 @@ from sentinel_uav.monitoring import MONITORING_MIGRATION
 from sentinel_uav.telemetry.model import Observation, Source, Transition
 
 MAX_HISTORY_LIMIT = 1000
+CHART_FIELDS = {
+    "HEARTBEAT": "armed",
+    "GLOBAL_POSITION_INT": "altitude_home_m",
+    "SYS_STATUS": "battery_remaining_pct",
+    "BATTERY_STATUS": "battery_remaining_pct",
+}
+
+
+def chart_series(
+    rows: Iterator[sqlite3.Row], start: datetime, end: datetime
+) -> dict[str, list[dict[str, object]]]:
+    """Keep actual endpoints and extrema in at most 240 buckets per metric."""
+    series: dict[str, list[dict[str, object]]] = {
+        field: [] for field in CHART_FIELDS.values()
+    }
+    buckets: dict[tuple[str, int], list[tuple[float, int, str, int]]] = {}
+    previous: dict[str, tuple[datetime, int]] = {}
+    width = max((end - start).total_seconds() / 240, 0.001)
+    for row in rows:
+        field = CHART_FIELDS[row["message_type"]]
+        timestamp = row["received_at_utc"]
+        at = datetime.fromisoformat(timestamp)
+        value = row[field]
+        last, segment = previous.get(field, (at, 0))
+        if value is None or (at - last).total_seconds() > 5:
+            segment += 1
+        previous[field] = at, segment
+        if value is None:
+            continue
+        point = (value, row["id"], timestamp, segment)
+        bucket = min(239, int((at - start).total_seconds() / width))
+        points = buckets.setdefault((field, bucket), [point] * 4)
+        points[1] = min(points[1], point)
+        points[2] = max(points[2], point)
+        points[3] = point
+    for (field, _), points in buckets.items():
+        series[field].extend(
+            {"id": row_id, "received_at_utc": at, "value": value, "segment": segment}
+            for value, row_id, at, segment in sorted(
+                set(points), key=lambda point: (point[2], point[1])
+            )
+        )
+    return series
+
 
 # Application migrations are registered in order. Existing statements are immutable.
 MIGRATIONS: tuple[Migration, ...] = (

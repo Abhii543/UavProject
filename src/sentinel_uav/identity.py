@@ -19,7 +19,7 @@ from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
 from sentinel_uav.database import open_database, write_transaction
 from sentinel_uav.monitoring import INCIDENT_STATUSES, SEVERITIES
 from sentinel_uav.secure.store import prepare_store
-from sentinel_uav.telemetry.store import MAX_HISTORY_LIMIT, _utc_string
+from sentinel_uav.telemetry.store import MAX_HISTORY_LIMIT, _utc_string, chart_series
 
 _ROLES = {"administrator", "operator", "viewer"}
 _LABEL = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}")
@@ -190,6 +190,58 @@ class Identity:
             (uav_id, run_id, run_id, message_type, message_type, *_page(limit, offset)),
         )
 
+    def telemetry_runs(self, token: str, uav_id: str) -> list[dict[str, object]]:
+        with self._authorized(token, "history", uav_id):
+            return _records(
+                self.db.execute(
+                    """SELECT id, started_at_utc FROM simulation_runs WHERE uav_id = ?
+                       ORDER BY started_at_utc DESC, id DESC LIMIT 100""",
+                    (uav_id,),
+                )
+            )
+
+    def telemetry_chart(
+        self,
+        token: str,
+        uav_id: str,
+        run_id: str,
+        *,
+        message_type: str | None,
+        seconds: int | None,
+        start: datetime | None,
+        end: datetime | None,
+    ) -> dict[str, object] | None:
+        with self._authorized(token, "history", uav_id):
+            bounds = self.db.execute(
+                """SELECT min(o.received_at_utc), max(o.received_at_utc)
+                   FROM simulation_runs AS r LEFT JOIN telemetry_observations AS o
+                   ON o.run_id = r.id WHERE r.uav_id = ? AND r.id = ? GROUP BY r.id""",
+                (uav_id, run_id),
+            ).fetchone()
+            if bounds is None:
+                return None
+            first, last = bounds
+            if first is None:
+                return {"range": None, "series": {}}
+            end = end or datetime.fromisoformat(last)
+            if seconds is not None:
+                start = end - timedelta(seconds=seconds)
+            start = start or datetime.fromisoformat(first)
+            rows = self.db.execute(
+                """SELECT id, received_at_utc, message_type, armed, altitude_home_m,
+                          battery_remaining_pct
+                   FROM telemetry_observations WHERE run_id = ?
+                     AND received_at_utc BETWEEN ? AND ?
+                     AND message_type IN ('HEARTBEAT', 'GLOBAL_POSITION_INT', 'SYS_STATUS', 'BATTERY_STATUS')
+                     AND (? IS NULL OR message_type = ?)
+                   ORDER BY received_at_utc, id""",
+                (run_id, _utc_string(start), _utc_string(end), message_type, message_type),
+            )
+            return {
+                "range": [_utc_string(start), _utc_string(end)],
+                "series": chart_series(rows, start, end),
+            }
+
     def users(self, token: str) -> list[dict[str, object]]:
         with self._authorized(token, "list_users"):
             return _records(
@@ -224,7 +276,7 @@ class Identity:
             )
 
     def telemetry_snapshot(
-        self, token: str, uav_id: str, *, after_id: int = 0
+        self, token: str, uav_id: str, *, after_id: int = 0, include_chart: bool = True
     ) -> dict[str, object]:
         with self._authorized(token, "live", uav_id):
             now = datetime.now(UTC)
@@ -254,24 +306,29 @@ class Identity:
                 for row in self._observations(uav_id, run["id"], kind, 1, 0)
             ]
             latest = self._observations(uav_id, run["id"], None, 1, 0).fetchone()
-            chart_samples = _records(
-                self.db.execute(
-                    """SELECT * FROM (
-                           SELECT id, received_at_utc, altitude_home_m, battery_remaining_pct
+            chart_samples = (
+                _records(
+                    self.db.execute(
+                        """SELECT * FROM (
+                               SELECT id, received_at_utc, message_type, armed, altitude_home_m,
+                                  battery_remaining_pct
                            FROM telemetry_observations
                            WHERE run_id = ? AND id > ?
                            ORDER BY id DESC LIMIT ?
                        )
                        WHERE received_at_utc >= ?
-                         AND (altitude_home_m IS NOT NULL OR battery_remaining_pct IS NOT NULL)
+                             AND message_type IN ('HEARTBEAT', 'GLOBAL_POSITION_INT', 'SYS_STATUS', 'BATTERY_STATUS')
                        ORDER BY id""",
-                    (
-                        run["id"],
-                        after_id,
-                        MAX_HISTORY_LIMIT,
-                        _utc_string(now - timedelta(seconds=60)),
-                    ),
+                        (
+                            run["id"],
+                            after_id,
+                            MAX_HISTORY_LIMIT,
+                            _utc_string(now - timedelta(seconds=60)),
+                        ),
+                    )
                 )
+                if include_chart
+                else []
             )
             return {
                 "run_id": run["id"],

@@ -56,6 +56,10 @@ bash scripts/signed-sitl.sh stop
 bash scripts/signed-sitl.sh status
 ```
 
+## Telemetry charts and history
+
+Overview and Telemetry History update once per second. Select a run and a time range from 60 seconds to Full Run, or zoom to load recorded observations. History updates the table independently of the chart and provides Pause Live and Follow Live. The battery axis stays at 0–100%. Administrators can export every original row using [CSV pagination](docs/DEMO.md#walkthrough-and-shutdown).
+
 ## Latest measured validation
 
 The 27 November 2026 Ubuntu WSL2 run sustained 15 minutes 4.5 seconds of signed telemetry. It committed 6,155 verified observations with zero signing rejections and a longest heartbeat gap of 2.22 seconds. Playwright observed a 10 m takeoff, over 75 seconds of hover, a climb to 15.01 m, roughly 21 m of movement, and landing and disarm. Both charts and the telemetry cards updated without a page refresh. The regression suite reported 105 passed and three opt-in tests skipped.

@@ -19,7 +19,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field
 
 from sentinel_uav.identity import (
     SESSION_LIFETIME,
@@ -306,7 +306,35 @@ def create_app(
         message_type: _FILTER = None,
         limit: _LIMIT = 20,
         offset: _OFFSET = 0,
-    ) -> list[dict[str, object]]:
+        view: Literal["rows", "runs", "chart"] = "rows",
+        seconds: int | None = None,
+        start: AwareDatetime | None = None,
+        end: AwareDatetime | None = None,
+    ) -> list[dict[str, object]] | dict[str, object]:
+        if view == "runs":
+            return await call(lambda service: service.telemetry_runs(token, uav_id))
+        if view == "chart":
+            if (
+                run_id is None
+                or seconds not in (None, 60, 300, 900)
+                or (start is None) != (end is None)
+                or (
+                    start is not None
+                    and (end is None or start >= end or seconds is not None)
+                )
+            ):
+                raise HTTPException(
+                    422, "Provide a run and either a duration or a time range"
+                )
+            chart = await call(
+                lambda service: service.telemetry_chart(
+                    token, uav_id, run_id, message_type=message_type, seconds=seconds,
+                    start=start, end=end
+                )
+            )
+            if chart is None:
+                raise HTTPException(404, "Unknown run")
+            return chart
         return await call(
             lambda service: service.observations(
                 token,
@@ -320,10 +348,12 @@ def create_app(
 
     @app.get("/api/uavs/{uav_id}/telemetry/snapshot")
     async def snapshot(
-        token: _Session, uav_id: str, after_id: _OFFSET = 0
+        token: _Session, uav_id: str, after_id: _OFFSET = 0, include_chart: bool = True
     ) -> dict[str, object]:
         data = await call(
-            lambda service: service.telemetry_snapshot(token, uav_id, after_id=after_id)
+            lambda service: service.telemetry_snapshot(
+                token, uav_id, after_id=after_id, include_chart=include_chart
+            )
         )
         run_id = data["run_id"]
         connected = (
