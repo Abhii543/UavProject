@@ -159,8 +159,10 @@ function plotChart(plot, traces, revision, range) {
     font: {color: "#a3b5c9", family: "Segoe UI, sans-serif", size: 11},
     margin: {l: 45, r: 42, t: 27, b: 47},
     xaxis: {title: {text: "Observation time · UTC"}, type: "date", gridcolor: "#27394e", range},
-    yaxis: {ticksuffix: " m", gridcolor: "#27394e", zeroline: false},
-    yaxis2: {ticksuffix: "%", overlaying: "y", side: "right", showgrid: false, zeroline: false},
+    yaxis: {ticksuffix: " m", gridcolor: "#27394e", zeroline: false,
+      ...(range ? {rangemode: "tozero", autorangeoptions: {include: 1}} : {})},
+    yaxis2: {ticksuffix: "%", overlaying: "y", side: "right", showgrid: false, zeroline: false,
+      ...(range ? {range: [0, 100]} : {})},
     showlegend: true, legend: {orientation: "h", y: 1.15}, uirevision: revision
   }, {responsive: true, displaylogo: false, modeBarButtonsToRemove: ["toImage", "lasso2d", "select2d"],
     ...(range ? {doubleClick: "autosize"} : {})});

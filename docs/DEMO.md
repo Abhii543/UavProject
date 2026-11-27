@@ -8,19 +8,17 @@ In Ubuntu WSL2, open the updated application checkout. The launcher reuses `~/.l
 
 ### Start an existing signed lab
 
-From the application checkout, build the [SITL signing-clock patch](sitl-signing-clock.patch) once. The launcher checks the cached executable against its recorded checksum and requires a new build when the patch changes. The build restores the stock executable and source files.
+From the application checkout, use the installed `tmux` to start all four services. The launcher builds the [SITL signing-clock patch](sitl-signing-clock.patch) when needed, verifies the cached executable, and checks the service ports before starting. The build restores the stock executable and source files.
 
 ```bash
-bash scripts/signed-sitl.sh build
+bash scripts/signed-sitl.sh start
+bash scripts/signed-sitl.sh status
 ```
 
-Run each command from the application checkout in its own Ubuntu terminal. Wait for the backend to report startup before starting the gateway.
+Open the authenticated MAVProxy console. Press Ctrl+B, then D to detach while the stack keeps running.
 
 ```bash
-bash scripts/signed-sitl.sh backend
-bash scripts/signed-sitl.sh gateway
-bash scripts/signed-sitl.sh simulator
-bash scripts/signed-sitl.sh console
+tmux attach-session -t sentinel-signed
 ```
 
 The backend serves HTTPS on TCP 8443 and accepts mTLS on TCP 9443. The gateway listens on loopback UDP 14550. MAVProxy uses the existing enrolled binary key on the separate signed loopback UDP 14551 link. Each console invocation creates a private log directory. The GCS displays telemetry and its security evidence.
@@ -62,11 +60,11 @@ The secure initialization command generates the lab mTLS certificates, gateway e
 
 1. Open [the GCS](https://127.0.0.1:8443/) and sign in. Select the demo UAV and check Overview. The signed profile should show Connected, Fresh, ArduPilot SITL, Verified MAVLink signature, and Accepted via TLS 1.3 mTLS. The altitude and battery chart follows the last 60 seconds. Use **Follow live** after zooming or panning to resume the scrolling view. The synthetic profile shows synthetic provenance.
 2. In History, choose a run and filter to `GLOBAL_POSITION_INT`. As administrator, use CSV to export matching observations. Sign in as the assigned viewer in a separate session. Assigned history should be visible and administrator routes should return HTTP 403.
-3. Press Ctrl+C in the gateway terminal while the backend and simulator continue. Expect Disconnected and then Stale as the observation age crosses the freshness threshold on a poll. Repeat the gateway command and check for Connected, Fresh, and a new run.
+3. With the simulator disarmed, use the gateway window in tmux if demonstrating service interruption. Expect Disconnected and then Stale as the observation age crosses the freshness threshold. A subsequent launch opens a new run. The [validation record](validation/PHASE_9_VALIDATION.md#live-signed-browser-demonstration) shows the observed transitions.
 4. Use the [Phase 9 security incident screenshot](validation/evidence/phase-9/04-security-incident.png) to explain the recorded rejection and incident workflow. The [validation record](validation/PHASE_9_VALIDATION.md) includes the available evidence for all six screenshots.
-5. Land and confirm Disarmed if you flew the simulator. Sign out and press Ctrl+C in the MAVProxy, gateway, backend, and simulator terminals. In Ubuntu, the following commands should show no demo listeners and no matching simulator process.
+5. Land and confirm Disarmed if you flew the simulator. Sign out, detach from the console, and run the shutdown and status commands from the same checkout. Status should report all four ports free.
 
 ```bash
-ss -H -lntu '( sport = :8443 or sport = :9443 or sport = :14550 or sport = :14551 )'
-pgrep -af '/arducopter-sentinel-[0-9a-f]{64} '
+bash scripts/signed-sitl.sh stop
+bash scripts/signed-sitl.sh status
 ```

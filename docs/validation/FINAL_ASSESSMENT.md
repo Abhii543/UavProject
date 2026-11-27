@@ -1,0 +1,13 @@
+## Final operational assessment
+
+On 27 November 2026, the original stack at `92bf05a` reported a verified, disarmed LAND heartbeat and 0.065 m above home. MAVProxy reported zero unsigned packets and zero signature rejects. A three-minute read-only sample contained 1,225 verified observations and zero security events. The saved interactive flight and 904.499-second signing evidence summarized in the [README](../../README.md#latest-measured-validation) were examined and reused. Earlier Phase 9 evidence covers live certificate rejection, administrator and viewer browser access, filtered CSV, and backup/restore. [Phase 9 validation](PHASE_9_VALIDATION.md#live-signed-browser-demonstration)
+
+| New check | Observed result |
+| --- | --- |
+| Startup | The launcher reported occupied ports before attempting a second stack. After the original services stopped, one command started the verified SITL executable, backend, receive-only gateway, and authenticated console. A duplicate start was refused with all original listeners intact. |
+| Live browser | At rest, the baseline altitude axis spanned about 1.2 mm and the battery axis displayed 71–73%. Updated default live axes covered 0–1 m at rest and 0–100% battery. Chromium observed rendering of altitude, battery, coordinates, mode, armed status and verified transport. The window advanced by about one second and stayed exactly 60 seconds wide. There was one request at most and zero page navigations. |
+| Gateway interruption | Chromium showed Disconnected after 0.91 s, Stale after 14.89 s, and Connected and Fresh on a new signed run 1.02 s after restart, all on the same page. |
+| TLS and application permissions | An OpenSSL handshake using the enrolled client certificate negotiated TLS 1.3 with `TLS_AES_256_GCM_SHA384` and verified the intake certificate. Five targeted API cases passed for administrator, operator and viewer scope, security monitoring and incidents, and GCS routes and CSV. Operator access was tested through the API. |
+| Shutdown and persistence | Confirmed 0.003 m above home and Disarmed before stopping the managed console, gateway, simulator and backend. WSL reported all four ports free and no matching simulator process. SQLite quick check and foreign-key check passed, with 29,909 observations and 29,909 secure receipt rows retained. The existing key files and prior evidence files matched their pre-shutdown checksums. |
+
+The simulator stayed disarmed during the new launcher and browser check. The validated interactive flight was reused. The browser observations from this assessment are in `final-assessment-browser-20261127.jsonl` in the private handover runtime.

@@ -35,30 +35,32 @@ uv run --locked python -m sentinel_uav.secure gateway --runtime-dir "$state" --p
 
 Follow the [HTTPS trust instructions](docs/DEMO.md#trust-the-local-browser-ca), then sign in at [the local GCS](https://127.0.0.1:8443/). The backend serves the website and runs the mTLS intake in the same process. Expect synthetic provenance and stored observations after the gateway connects. For actual signed telemetry, use the [Ubuntu SITL startup commands](docs/DEMO.md#signed-sitl-on-ubuntu-wsl2).
 
-Sign out, then press Ctrl+C in the gateway terminal and the backend terminal, in that order. For SITL, press Ctrl+C in the simulator terminal last. Keep runtime state in the private local directory.
+Sign out, then press Ctrl+C in the gateway terminal and the backend terminal, in that order. Keep runtime state in the private local directory.
 
 ## Quick start for signed SITL on Ubuntu WSL2
 
-From the repository root, use the existing signed lab or follow the [one-time provisioning instructions](docs/DEMO.md#provision-a-new-signed-lab-once). Build the patched simulator once.
+From the repository root, use the existing signed lab or follow the [one-time provisioning instructions](docs/DEMO.md#provision-a-new-signed-lab-once). The launcher uses tmux and builds the patched simulator when needed.
 
 ```bash
-bash scripts/signed-sitl.sh build
+bash scripts/signed-sitl.sh start
+bash scripts/signed-sitl.sh status
+tmux attach-session -t sentinel-signed
 ```
 
-Run these commands from the repository root in four separate WSL terminals. Wait for the backend to report startup before starting the gateway.
+Open the [local dashboard](https://127.0.0.1:8443/) after completing the [browser CA setup](docs/DEMO.md#trust-the-local-browser-ca). The receive-only dashboard polls every second and plots a rolling 60-second window. MAVProxy provides the separate authenticated console.
+
+To shut down, confirm Disarmed and detach with Ctrl+B, then D. From the repository root, run:
 
 ```bash
-bash scripts/signed-sitl.sh backend
-bash scripts/signed-sitl.sh gateway
-bash scripts/signed-sitl.sh simulator
-bash scripts/signed-sitl.sh console
+bash scripts/signed-sitl.sh stop
+bash scripts/signed-sitl.sh status
 ```
-
-Open the [local dashboard](https://127.0.0.1:8443/) after completing the [browser CA setup](docs/DEMO.md#trust-the-local-browser-ca). The receive-only dashboard polls once per second and plots altitude and battery over the last 60 seconds of recorded observations. MAVProxy provides the separate signed console.
 
 ## Latest measured validation
 
 The 27 November 2026 Ubuntu WSL2 run sustained 15 minutes 4.5 seconds of signed telemetry. It committed 6,155 verified observations with zero signing rejections and a longest heartbeat gap of 2.22 seconds. Playwright observed a 10 m takeoff, over 75 seconds of hover, a climb to 15.01 m, roughly 21 m of movement, and landing and disarm. Both charts and the telemetry cards updated without a page refresh. The regression suite reported 105 passed and three opt-in tests skipped.
+
+The [final operational assessment](docs/validation/FINAL_ASSESSMENT.md) records the startup, live axis, gateway recovery, and shutdown checks.
 
 ## Accounts and local state
 
