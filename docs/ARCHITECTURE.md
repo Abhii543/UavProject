@@ -2,6 +2,14 @@
 
 Python 3.11 and a project-scoped `uv` environment provide the application foundation. See the [project handover](PROJECT_HANDOVER.md) for verified behavior, the [Phase 2 validation record](validation/PHASE_2_VALIDATION.md) for live results, and the [Phase 2 runbook](PHASE2_SITL.md) to reproduce the experiment.
 
+## Major project intrusion detection
+
+The existing secure intake commits telemetry, the receipt and any replay-floor update before acknowledging the gateway. A separate worker reads only committed receipts in complete 30-second windows, scoped to one UAV, secure run and profile. It waits 31 seconds for late arrivals and limits catch-up to six recent windows. Sparse nonempty windows record abstentions. Empty intervals have insufficient coverage to establish monitored silence.
+
+The configured model directory stores only locally generated, trusted artifacts. The synthetic feature schema uses observable cadence and message-type composition. Signed SITL has separate feature names for verified MAVLink frame size and requires its own trained model. Rule outcomes remain independent evidence. The model supplies advisory scores only and cannot change acceptance, replay state, identity or authorization.
+
+Migration 5 stores versioned window assessments and a stable alert for each contiguous anomaly episode. Migration 6 adds the actual write-time timestamp to new assessments. Older rows retain a null timestamp. A scoped read view combines advisory episodes with deterministic alerts, and an incident may link either source. Assessments identify ML as their origin and keep correlated events as context. The research page reads held-out Random Forest predictions and metrics from local JSON reports. It labels recorded research separately from runtime observations. [Dataset and profile definitions](MAJOR_DATASETS.md) · [Alignment audit](validation/PROBLEM_STATEMENT_ALIGNMENT.md)
+
 ## Phase 2 telemetry collector
 
 The Phase 2 live setup uses two local ArduPilot Copter SITL links in WSL2. The scenario console connects MAVProxy on loopback UDP port 14551. A separate simulator serial endpoint sends directly to the receive-only SENTINEL collector on loopback UDP port 14550. The collector decodes supported MAVLink 1 or 2 frames, normalizes measurements, and stores observations and connection transitions in SQLite. A local CLI displays status and retrieves run history.
@@ -69,13 +77,14 @@ Phase 3 uses 30-day local mTLS leaves. The issuing CA's private key is kept in t
 
 ## Browser and authorization
 
-Use FastAPI, Jinja2 and locally bundled Plotly, with same-origin data endpoints. Check session expiry, account status, role, assignment, and relevant UAV state on the backend. Deny unspecified permissions. Use Argon2id, hashed opaque session tokens, secure cookies, CSRF checks, persistent login throttling, and explicit session invalidation. Preserve authorized historical reads after UAV suspension.
+Use FastAPI, Jinja2 and locally bundled Plotly, with same-origin data endpoints. Check the current user, session expiry, role, assignment, and relevant UAV state on the backend. Deny unspecified permissions. Use Argon2id, hashed opaque session tokens, secure cookies, CSRF checks, persistent per-account login throttling, and session invalidation on logout. Preserve authorized historical reads after UAV suspension.
 
 | Action | Administrator | Operator | Viewer |
 |---|---|---|---|
 | View telemetry, history, communication status, and registry details | All UAVs | Assigned UAVs | Assigned UAVs |
 | Register, assign, activate, suspend, or revoke UAVs or gateways | Allowed | Denied | Denied |
-| Manage accounts, roles, and session revocation | Allowed | Denied | Denied |
+| List and register accounts with an initial role | Allowed | Denied | Denied |
+| Change an existing role, disable an account, or revoke another user's session | Unimplemented | Unimplemented | Unimplemented |
 | View security events and incidents | All | Assigned UAVs | Denied |
 | Create or update mission records | Active UAVs | Assigned active UAVs | Denied |
 | View mission history | All UAVs | Assigned UAVs | Assigned UAVs |

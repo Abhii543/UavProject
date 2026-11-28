@@ -14,6 +14,7 @@ from sentinel_uav.database import (
     open_database,
     write_transaction,
 )
+from sentinel_uav.ids import IDS_ASSESSMENT_TIME_MIGRATION, IDS_MIGRATION
 from sentinel_uav.monitoring import MONITORING_MIGRATION
 from sentinel_uav.telemetry.model import Observation, Source, Transition
 
@@ -213,7 +214,7 @@ MIGRATIONS += (
     ),
 )
 
-MIGRATIONS += (MONITORING_MIGRATION,)
+MIGRATIONS += (MONITORING_MIGRATION, IDS_MIGRATION, IDS_ASSESSMENT_TIME_MIGRATION)
 
 _INSERT_OBSERVATION = """INSERT INTO main.telemetry_observations (
     run_id, message_type, received_at_utc, system_id, component_id, mavlink_version, frame_length,

@@ -86,6 +86,8 @@ def test_upgrade_preserves_a_real_v1_observation(tmp_path: Path) -> None:
             (2,),
             (3,),
             (4,),
+            (5,),
+            (6,),
         ]
         assert (
             conn.execute(

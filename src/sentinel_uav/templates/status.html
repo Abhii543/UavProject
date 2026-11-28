@@ -1,6 +1,6 @@
 {% macro brand() -%}
 <span class="brand-mark" aria-hidden="true"><span></span></span>
-<span class="brand-name">Sentinel UAV<small>Ground control station</small></span>
+<span class="brand-name">Sentinel UAV<small>Security operations</small></span>
 {%- endmacro %}
 {% macro chart_controls(overview) %}
 <div class="form-row">
@@ -21,9 +21,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{{ {'/': 'Overview', '/history': 'Telemetry history', '/security': 'Security', '/administration': 'Administration'}[page] if role else 'Sign in' }} | Sentinel UAV</title>
+  <title>{{ {'/': 'Security overview', '/intrusion': 'Intrusion detection', '/ml': 'ML analytics', '/telemetry': 'Telemetry', '/history': 'Telemetry history', '/security': 'Security events', '/administration': 'Administration'}[page] if role else 'Sign in' }} | Sentinel UAV</title>
   <link rel="stylesheet" href="/static/gcs.css">
-  {% if role and page in ['/', '/history'] %}
+  {% if role and (page in ['/telemetry', '/history'] or (role != 'viewer' and page == '/')) %}
   <script src="/static/plotly-basic.min.js" defer></script>
   {% endif %}
   <script src="/static/gcs.js" defer></script>
@@ -35,12 +35,12 @@
     <div class="brand">{{ brand() }}</div>
   </header>
   <section class="login-story" aria-labelledby="login-story-title">
-    <h2 id="login-story-title">Flight data.<br><span>In focus.</span></h2>
-    <p>Monitor simulated flight, review recorded observations, and verify telemetry provenance.</p>
+    <h2 id="login-story-title">UAV communication<br><span>security</span></h2>
+    <p>Review gateway verification, access decisions, and intrusion detections in one place.</p>
   </section>
   <section class="login-card panel" aria-labelledby="login-title">
     <h1 id="login-title">Sign in</h1>
-    <p class="muted">Use your local ground control account.</p>
+    <p class="muted">Use your local Sentinel account.</p>
     <form id="login" method="post" class="stack">
       <label>Username<input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="64" required></label>
       <label>Password<input name="password" type="password" autocomplete="current-password" maxlength="256" required></label>
@@ -55,13 +55,13 @@
   <aside class="rail">
     <a class="brand" href="/">{{ brand() }}</a>
     <nav aria-label="Main navigation">
-      {% for path, glyph, name in [('/', '◫', 'Overview'), ('/history', '⌁', 'Telemetry history'), ('/security', '◇', 'Security'), ('/administration', '≡', 'Administration')] %}
-      {% if path in ['/', '/history'] or (path == '/security' and role != 'viewer') or (path == '/administration' and role == 'administrator') %}
+      {% for path, glyph, name in [('/', '◫', 'Security overview'), ('/intrusion', '◇', 'Intrusion detection'), ('/ml', '∿', 'ML analytics'), ('/security', '◈', 'Security events'), ('/telemetry', '⌁', 'Telemetry'), ('/history', '≡', 'Telemetry history'), ('/administration', '⊞', 'Administration')] %}
+      {% if path in ['/', '/telemetry', '/history'] or (path in ['/intrusion', '/ml', '/security'] and role != 'viewer') or (path == '/administration' and role == 'administrator') %}
       <a href="{{ path }}"{% if path == page %} aria-current="page"{% endif %}><span aria-hidden="true">{{ glyph }}</span>{{ name }}</a>
       {% endif %}
       {% endfor %}
     </nav>
-    <div class="rail-footer"><span class="dot"></span> Receive-only simulation</div>
+    <div class="rail-footer">Local security monitor</div>
   </aside>
   <div class="workspace">
     <header class="topbar">
@@ -69,31 +69,143 @@
       <button id="logout" data-csrf="{{ csrf }}" type="button">Sign out</button>
     </header>
     <main id="main">
-      <div class="page-head{% if page == '/' %} page-head--flight{% endif %}">
+      <div class="page-head{% if page == '/' %} page-head--security{% elif page == '/telemetry' %} page-head--flight{% endif %}">
         <div>
           {% if page == '/' %}
-          <div class="eyebrow">FLIGHT MONITOR</div><h1>Overview</h1><p>Track flight telemetry and verify its provenance.</p>
+          <h1>Security overview</h1><p>Monitor verified communication, threat activity, and detection health.</p>
+          {% elif page == '/intrusion' %}
+          <h1>Intrusion detection</h1><p>Inspect advisory assessments and the supporting evidence for each communication window.</p>
+          {% elif page == '/ml' %}
+          <h1>ML analytics</h1><p>Review measured model performance and replay held-out research predictions.</p>
+          {% elif page == '/telemetry' %}
+          <div class="eyebrow">FLIGHT MONITOR</div><h1>Telemetry</h1><p>Track flight telemetry and verify its provenance.</p>
           {% elif page == '/history' %}
           <div class="eyebrow">FLIGHT RECORDS</div><h1>Telemetry history</h1><p>Inspect stored observations by run and message type.</p>
           {% elif page == '/security' %}
-          <div class="eyebrow">SECURITY MONITORING</div><h1>Security</h1><p>Review recorded events, alerts, and incidents.</p>
+          <h1>Security events</h1><p>Review recorded events, alerts, and incidents.</p>
           {% else %}
           <div class="eyebrow">ACCESS CONTROL</div><h1>Administration</h1><p>Manage local accounts, simulated UAVs, and assignments.</p>
           {% endif %}
         </div>
+        {% set all_scope = page in ['/', '/security', '/intrusion'] and role == 'administrator' %}
+        {% if page != '/ml' %}
         <label class="scope">UAV
           <select id="uav">
-            {% if page == '/security' and role == 'administrator' %}<option value="">All UAVs and system events</option>{% endif %}
+            {% if all_scope %}<option value="">All UAVs and system events</option>{% endif %}
             {% for uav in uavs %}
             <option value="{{ uav.uav_id }}" data-suspended="{{ uav.suspended }}">{{ uav.display_name }}{% if uav.suspended %} (suspended){% endif %}</option>
             {% else %}
-            {% if page != '/security' or role != 'administrator' %}<option value="">No UAVs available</option>{% endif %}
+            {% if not all_scope %}<option value="">No UAVs available</option>{% endif %}
             {% endfor %}
           </select>
         </label>
+        {% endif %}
       </div>
       <p id="feedback" class="feedback" role="status"></p>
       {% if page == '/' %}
+      <section class="status-strip security-status panel" aria-label="Communication security">
+        <div><span>Gateway connection</span><strong id="ids-connection" class="pill">Checking…</strong></div>
+        <div><span>Intake profile</span><strong id="ids-profile">—</strong></div>
+        <div><span>Authenticated gateways</span><strong id="ids-gateways">—</strong></div>
+        {% if role != 'viewer' %}
+        <div><span>ML engine</span><strong id="ids-health" class="pill">Checking…</strong></div>
+        {% endif %}
+      </section>
+      <section class="security-counts ids-counts" aria-label="Communication and threat counts">
+        {% for id, label in [('ids-accepted', 'Gateway-accepted messages'), ('ids-verified', 'Signature-verified messages')] %}
+        <article class="panel metric"><h2>{{ label }}</h2><strong id="{{ id }}">—</strong></article>
+        {% endfor %}
+        {% if role != 'viewer' %}
+        {% for id, label in [('ids-rejected', 'Communication rejections'), ('ids-anomalies', 'Anomaly alerts'), ('ids-open', 'Open incidents')] %}
+        <article class="panel metric"><h2>{{ label }}</h2><strong id="{{ id }}">—</strong></article>
+        {% endfor %}
+        {% endif %}
+      </section>
+      {% if role != 'viewer' %}
+      <div class="overview-grid ids-overview-grid">
+        <section class="panel section chart-panel">
+          <div class="section-head"><div><h2>Anomaly scores</h2><p class="muted">Recent communication windows</p></div><a href="/intrusion">Inspect detections</a></div>
+          <p id="ids-chart-state" class="muted" role="status">Waiting for assessments…</p>
+          <div id="ids-chart" aria-label="Anomaly score and threshold by window end time" hidden></div>
+        </section>
+        <section class="panel section">
+          <div class="section-head"><h2>Alerts by severity</h2><a href="/security">Review alerts</a></div>
+          <dl class="evidence ids-severity">
+            {% for level in ['critical', 'warning', 'informational'] %}
+            <div><dt>{{ level|capitalize }}</dt><dd id="ids-{{ level }}" data-tone="{{ level }}">—</dd></div>
+            {% endfor %}
+          </dl>
+        </section>
+      </div>
+      <section class="panel section">
+        <div class="section-head"><h2>Recent security events</h2><a href="/security">View all events</a></div>
+        <div id="ids-events" class="table-wrap">Loading…</div>
+      </section>
+      {% endif %}
+      {% elif page == '/intrusion' %}
+      <section class="panel section">
+        <h2>Communication assessments</h2>
+        <form id="detection-filters" class="form-row">
+          <label>Run ID<input name="run_id" maxlength="128" placeholder="All runs"></label>
+          <label>Assessment<select name="status"><option value="">All assessments</option><option value="anomaly">Anomaly</option><option value="normal">Normal</option><option value="insufficient">Insufficient observations</option></select></label>
+          <button class="primary" type="submit">Apply filters</button>
+        </form>
+        <div class="pager">
+          <button id="detection-previous" type="button" disabled>Previous</button>
+          <span id="detection-page">Page 1</span>
+          <button id="detection-next" type="button" disabled>Next</button>
+        </div>
+        <div id="detections" class="table-wrap">Loading…</div>
+      </section>
+      {% elif page == '/ml' %}
+      <section class="panel section replay-section" aria-labelledby="replay-title">
+        <div class="section-head"><div><h2 id="replay-title">Recorded dataset replay</h2><p class="muted">Random Forest predictions on held-out UAVIDS-2025 network flows.</p></div><span id="replay-state" class="pill">Loading…</span></div>
+        <p id="replay-source" class="muted"></p>
+        <div id="replay-content" hidden>
+          <dl class="replay-readout" aria-live="polite">
+            <div><dt>Known label</dt><dd id="replay-known">—</dd></div>
+            <div><dt>Predicted label</dt><dd id="replay-predicted">—</dd></div>
+            <div><dt>RF class score</dt><dd id="replay-confidence">—</dd></div>
+            <div><dt>Outcome</dt><dd id="replay-outcome">—</dd></div>
+          </dl>
+          <div class="replay-controls">
+            <button id="replay-previous" type="button">Previous</button>
+            <button id="replay-play" class="primary" type="button">Play</button>
+            <button id="replay-next" type="button">Next</button>
+            <span id="replay-position" class="muted"></span>
+          </div>
+        </div>
+      </section>
+      <div class="overview-grid analytics-grid">
+        <section class="panel section" aria-labelledby="benchmark-title">
+          <h2 id="benchmark-title">Offline intrusion benchmark</h2>
+          <p id="benchmark-description" class="muted">Loading training results…</p>
+          <div id="benchmark-metrics" class="table-wrap"></div>
+          <details id="benchmark-details" hidden>
+            <summary>Data split and multiclass evidence</summary>
+            <p id="benchmark-split-description" class="muted"></p>
+            <div id="benchmark-split" class="table-wrap"></div>
+            <div id="benchmark-classes" class="table-wrap"></div>
+            <div id="benchmark-confusion" class="table-wrap"></div>
+            <div id="benchmark-importance" class="table-wrap"></div>
+          </details>
+        </section>
+        <section class="panel section" aria-labelledby="anomaly-title">
+          <h2 id="anomaly-title">Runtime anomaly evaluation</h2>
+          <p id="anomaly-description" class="muted">Loading training results…</p>
+          <div id="anomaly-metrics" class="table-wrap"></div>
+          <div id="anomaly-scenarios" class="table-wrap"></div>
+          <h3>Held-out synthetic sessions</h3>
+          <p class="muted">Across 160 sessions, rules flagged 20 of 80 positive and 10 of 80 benign sessions. Frozen Isolation Forest flagged 62 positive and 64 benign sessions. The hybrid flagged 70 positive and 64 benign sessions.</p>
+          <p class="muted">These recorded counts include informational alerts. ML and hybrid each abstained on 10 empty sessions.</p>
+          <details id="anomaly-comparison" hidden>
+            <summary>Original window and event fixture comparison</summary>
+            <p id="anomaly-comparison-scope" class="muted"></p>
+            <div id="anomaly-comparison-results" class="table-wrap"></div>
+          </details>
+        </section>
+      </div>
+      {% elif page == '/telemetry' %}
       {% set first = uavs|first if uavs else none %}
       <div class="status-strip panel">
         <div><span>Gateway connection</span><strong id="connection" class="pill" data-tone="neutral">Loading…</strong></div>
@@ -197,7 +309,7 @@
       </div>
       {% endif %}
     </main>
-    <footer class="footer">SENTINEL UAV <span>·</span> Local ground control station</footer>
+    <footer class="footer">SENTINEL UAV <span>·</span> Local security operations</footer>
   </div>
 </div>
 {% endif %}

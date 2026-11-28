@@ -44,7 +44,7 @@ def test_fresh_store_keeps_persistent_phase_two_tables(tmp_path: Path) -> None:
         }
         assert connection.execute(
             "SELECT version FROM schema_migrations"
-        ).fetchall() == [(1,), (2,), (3,), (4,)]
+        ).fetchall() == [(1,), (2,), (3,), (4,), (5,), (6,)]
         assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
@@ -65,7 +65,7 @@ def test_upgrade_preserves_phase_one_database_and_existing_rows(tmp_path: Path) 
         ]
         assert connection.execute(
             "SELECT version FROM schema_migrations"
-        ).fetchall() == [(1,), (2,), (3,), (4,)]
+        ).fetchall() == [(1,), (2,), (3,), (4,), (5,), (6,)]
 
 
 def test_history_keeps_provenance_and_distinguishes_zero_from_null(

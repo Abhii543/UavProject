@@ -11,6 +11,16 @@ from sentinel_uav.secure.store import open_secure_store
 pytestmark = pytest.mark.transport
 
 
+def test_demonstration_timing_is_restricted_to_synthetic(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main([
+        "gateway", "--runtime-dir", str(tmp_path), "--profile", "sitl-signed",
+        "--demo-traffic", "interruption",
+    ]) == 1
+    assert "requires the synthetic gateway profile" in capsys.readouterr().err
+
+
 def test_init_applies_private_path_before_opening_database(tmp_path: Path) -> None:
     runtime = tmp_path / "lab"
     args = ["admin", "init", "--runtime-dir", str(runtime)]

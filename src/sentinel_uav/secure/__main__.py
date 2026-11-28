@@ -67,6 +67,11 @@ def main(argv: list[str] | None = None) -> int:
     gateway.add_argument("--intake-port", type=_port, default=9443)
     gateway.add_argument("--system-id", type=int, choices=range(1, 256), default=1)
     gateway.add_argument("--component-id", type=int, choices=range(1, 256), default=1)
+    gateway.add_argument(
+        "--demo-traffic", choices=("benign", "interruption"),
+        help="Run a finite, labeled synthetic communication demonstration",
+    )
+    gateway.add_argument("--demo-seed", type=int, help="Reproduce the synthetic demonstration timing")
     args = parser.parse_args(argv)
     try:
         runtime = resolve_runtime_directory(args.runtime_dir)
@@ -164,6 +169,8 @@ def _run(args: argparse.Namespace, runtime: Path) -> None:
                 intake_port=args.intake_port,
                 system_id=args.system_id,
                 component_id=args.component_id,
+                demo_traffic=args.demo_traffic,
+                demo_seed=args.demo_seed,
             )
             print(json.dumps(counters, sort_keys=True))
 

@@ -217,7 +217,7 @@ def test_backend_reads_gateway_commit_and_preserves_suspended_history(
         browser.get("/api/uavs").json()[0]["last_received_at_utc"]
         == sample["received_at_utc"]
     )
-    assert sample["received_at_utc"] in browser.get("/").text
+    assert sample["received_at_utc"] in browser.get("/telemetry").text
     events = browser.get("/api/security-events?uav_id=copter").json()
     assert [
         event["reason"]
@@ -560,3 +560,37 @@ def test_gcs_routes_and_export(browser: TestClient) -> None:
     assert "authentication" in exported.text and "source" in exported.text
     assert browser.get("/api/uavs/copter/telemetry/export?limit=1001").status_code == 200
     assert browser.get("/api/uavs/copter/telemetry/export?limit=0").status_code == 422
+
+
+def test_ids_routes_enforce_existing_roles_and_uav_assignments(browser: TestClient) -> None:
+    overview = "/api/ids/overview?uav_id=copter"
+    detections = "/api/ids/detections?uav_id=copter"
+    assert browser.get(overview).status_code == 401
+    assert browser.get("/api/ids/replay").status_code == 401
+
+    login(browser, "viewer")
+    response = browser.get(overview)
+    assert response.status_code == 200
+    assert response.json()["rejected_messages"] is None
+    assert browser.get("/api/ids/overview?uav_id=other").status_code == 403
+    assert browser.get(detections).status_code == 403
+    assert browser.get("/api/ids/models").status_code == 403
+    assert browser.get("/intrusion").status_code == 403
+    assert browser.get("/ml").status_code == 403
+    assert browser.get("/telemetry").status_code == 200
+
+    login(browser, "operator")
+    assert browser.get(detections).json() == {"rows": [], "next_offset": None}
+    assert browser.get("/api/ids/detections").status_code == 403
+    assert browser.get("/api/ids/detections?uav_id=other").status_code == 403
+    assert browser.get("/api/ids/replay").json()["state"] == "unavailable"
+    assert browser.get("/api/ids/models").json()["anomaly"] is None
+    analytics = browser.get("/ml")
+    assert analytics.status_code == 200
+    assert "Held-out synthetic sessions" in analytics.text
+    assert "The hybrid flagged 70 positive and 64 benign sessions" in analytics.text
+    assert "Original window and event fixture comparison" in analytics.text
+
+    login(browser)
+    assert browser.get("/api/ids/overview").status_code == 200
+    assert browser.get("/api/ids/detections").status_code == 200

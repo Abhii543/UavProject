@@ -11,10 +11,13 @@ from datetime import UTC, datetime
 from itertools import cycle
 from pathlib import Path
 from queue import Empty, Full, Queue
+from secrets import randbits
 from threading import Event, Lock, Thread
 from time import monotonic
 from uuid import uuid4
 
+from sentinel_uav.ml.anomaly import synthetic_schedule
+from sentinel_uav.ml.features import WINDOW_SECONDS
 from sentinel_uav.secure.model import Profile, Record, Reject
 from sentinel_uav.secure.pki import client_context
 from sentinel_uav.secure.wire import (
@@ -77,8 +80,12 @@ def run_gateway(
     on_event: Callable[[str, float | None], None] | None = None,
     system_id: int = 1,
     component_id: int = 1,
+    demo_traffic: str | None = None,
+    demo_seed: int | None = None,
 ) -> dict[str, int]:
     """Run one gateway generation and return its observed delivery counters."""
+    if demo_traffic is not None and profile != "synthetic":
+        raise ValueError("Demonstration timing requires the synthetic gateway profile")
     active_run = run_id or str(uuid4())
     waiting: Queue[Record] = Queue(MAX_GATEWAY_BUFFER)
     counters: Counter[str] = Counter()
@@ -110,7 +117,9 @@ def run_gateway(
 
     with ExitStack() as stack:
         reader: Callable[[], bytes | None]
-        if profile == "synthetic":
+        if demo_traffic is not None:
+            reader = _demo_reader(producer_stop, demo_traffic, demo_seed)
+        elif profile == "synthetic":
             data = cycle(synthetic_datagrams())
 
             def reader() -> bytes | None:
@@ -136,6 +145,36 @@ def run_gateway(
     if failures:
         raise failures[0]
     return dict(counters)
+
+
+def _demo_reader(stop: Event, scenario: str, seed: int | None) -> Callable[[], bytes | None]:
+    frames = dict(zip(
+        ("HEARTBEAT", "GLOBAL_POSITION_INT", "SYS_STATUS"), synthetic_datagrams(), strict=True,
+    ))
+    selected_seed = randbits(64) if seed is None else seed
+    if scenario == "interruption":
+        lead_seconds = 2 * WINDOW_SECONDS
+        schedule = iter((
+            *synthetic_schedule(selected_seed, windows=2),
+            *((lead_seconds + at, kind) for at, kind in
+              synthetic_schedule(selected_seed, scenario, windows=6)),
+        ))
+    else:
+        schedule = iter(synthetic_schedule(selected_seed, scenario))
+    started: float | None = None
+
+    def read() -> bytes | None:
+        nonlocal started
+        if started is None:
+            started = monotonic()
+        item = next(schedule, None)
+        if item is None:
+            stop.wait()
+            return None
+        offset, message_type = item
+        return None if stop.wait(max(0, started + offset - monotonic())) else frames[message_type]
+
+    return read
 
 
 def _collect(

@@ -2,11 +2,14 @@
 
 import argparse
 import asyncio
+import json
+import logging
 import sqlite3
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
 from secrets import compare_digest
@@ -27,6 +30,7 @@ from sentinel_uav.identity import (
     SessionExpired,
     open_identity,
 )
+from sentinel_uav.ids import IdsMonitor
 from sentinel_uav.runtime import resolve_runtime_directory
 from sentinel_uav.secure.intake import IntakeServer
 from sentinel_uav.secure.pki import browser_credentials, initialize_browser_https
@@ -41,6 +45,8 @@ _OFFSET = Annotated[int, Query(ge=0, lt=1 << 63)]
 _FILTER = Annotated[str | None, Query(min_length=1, max_length=128)]
 _LABEL = Annotated[str, Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$")]
 _TEMPLATES = Jinja2Templates(directory=Path(__file__).with_name("templates"))
+_REPORT_LIMIT_BYTES = 2 * 1024 * 1024
+_LOG = logging.getLogger(__name__)
 
 
 class Login(BaseModel):
@@ -69,7 +75,7 @@ _IncidentNote = Annotated[str, Field(max_length=1000)]
 
 class NewIncident(BaseModel):
     alert_id: Annotated[
-        str, Field(pattern=r"^(transport|identity|telemetry):[1-9][0-9]{0,18}$")
+        str, Field(pattern=r"^(transport|identity|telemetry|ml):[1-9][0-9]{0,18}$")
     ]
     note: _IncidentNote = ""
 
@@ -105,26 +111,72 @@ _Session = Annotated[str, Depends(_session_token)]
 _WriteSession = Annotated[str, Depends(_write_token)]
 
 
+def _reject_nonfinite(value: str) -> None:
+    raise ValueError(f"Nonfinite JSON number: {value}")
+
+
+def _research_report(
+    directory: Path | None, name: str, profile: str
+) -> tuple[str, dict[str, object] | None]:
+    if directory is None:
+        return "unavailable", None
+    try:
+        with (directory / name).open("rb") as source:
+            content = source.read(_REPORT_LIMIT_BYTES + 1)
+        if len(content) > _REPORT_LIMIT_BYTES:
+            return "degraded", None
+        report = json.loads(content, parse_constant=_reject_nonfinite)
+    except FileNotFoundError:
+        return "unavailable", None
+    except (OSError, ValueError, RecursionError):
+        return "degraded", None
+    if (
+        not isinstance(report, dict)
+        or report.get("schema_version") != 1
+        or report.get("profile") != profile
+        or not isinstance(report.get("model_version"), str)
+    ):
+        return "degraded", None
+    return "healthy", report
+
+
 def create_app(
     runtime_dir: Path,
     *,
     port: int = 8443,
     intake_port: int = 9443,
     on_intake_failure: Callable[[], None] | None = None,
+    models_dir: Path | None = None,
 ) -> FastAPI:
     runtime = resolve_runtime_directory(runtime_dir)
+    models_dir = resolve_runtime_directory(models_dir) if models_dir is not None else None
     authorities = {
         host if port == 443 else f"{host}:{port}" for host in ("localhost", "127.0.0.1")
     }
     database: ThreadPoolExecutor
     identity: Identity
     intake: IntakeServer
+    ids = IdsMonitor(runtime, models_dir)
+    ml_poll_failed = False
 
     async def monitor() -> None:
         while not intake.failed.is_set():
             await asyncio.sleep(0.25)
         if on_intake_failure is not None:
             on_intake_failure()
+
+    async def score_windows() -> None:
+        nonlocal ml_poll_failed
+        while True:
+            try:
+                await asyncio.to_thread(ids.poll, datetime.now(UTC), intake.run_connected)
+            except (OSError, sqlite3.Error, RuntimeError, ValueError):
+                if not ml_poll_failed:
+                    _LOG.warning("Runtime anomaly monitoring is temporarily unavailable")
+                ml_poll_failed = True
+            else:
+                ml_poll_failed = False
+            await asyncio.sleep(2)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -140,11 +192,15 @@ def create_app(
             identity = await loop.run_in_executor(database, context.__enter__)
             app.state.intake = intake
             watcher = asyncio.create_task(monitor())
+            scorer = asyncio.create_task(score_windows()) if models_dir is not None else None
             try:
                 yield
             finally:
                 watcher.cancel()
                 await asyncio.gather(watcher, return_exceptions=True)
+                if scorer is not None:
+                    scorer.cancel()
+                    await asyncio.gather(scorer, return_exceptions=True)
                 await loop.run_in_executor(database, context.__exit__, None, None, None)
 
     async def call(operation: Callable[[Identity], _T]) -> _T:
@@ -210,6 +266,9 @@ def create_app(
         return JSONResponse({"detail": "Invalid request"}, status_code=422)
 
     @app.get("/", response_class=HTMLResponse)
+    @app.get("/telemetry", response_class=HTMLResponse)
+    @app.get("/intrusion", response_class=HTMLResponse)
+    @app.get("/ml", response_class=HTMLResponse)
     @app.get("/history", response_class=HTMLResponse)
     @app.get("/security", response_class=HTMLResponse)
     @app.get("/administration", response_class=HTMLResponse)
@@ -226,7 +285,7 @@ def create_app(
         if account is None and page != "/":
             return RedirectResponse("/", status_code=303)
         username, role = account or ("", "")
-        if (page == "/security" and role == "viewer") or (
+        if (page in {"/security", "/intrusion", "/ml"} and role == "viewer") or (
             page == "/administration" and role != "administrator"
         ):
             raise HTTPException(403, "Access denied")
@@ -246,7 +305,9 @@ def create_app(
                 "csrf": _csrf(token) if token and account else "",
             },
         )
-        plotly_styles = " 'unsafe-inline'" if role and page in {"/", "/history"} else ""
+        plotly_styles = (
+            " 'unsafe-inline'" if role and page in {"/", "/telemetry", "/history"} else ""
+        )
         response.headers["Content-Security-Policy"] = (
             f"default-src 'none'; script-src 'self'; style-src 'self'{plotly_styles}; "
             "connect-src 'self'; img-src 'self' data:; font-src 'self'; "
@@ -481,6 +542,65 @@ def create_app(
     ) -> dict[str, dict[str, int]]:
         return await call(lambda service: service.monitoring_summary(token, uav_id))
 
+    @app.get("/api/ids/overview")
+    async def ids_overview(token: _Session, uav_id: _FILTER = None) -> dict[str, object]:
+        overview = await call(
+            lambda service: service.ids_overview(token, uav_id, intake.run_connected)
+        )
+        profile = overview.get("profile")
+        overview["ml_state"] = (
+            "degraded" if ml_poll_failed
+            else ids.state(profile if isinstance(profile, str) else None)
+        )
+        return overview
+
+    @app.get("/api/ids/detections")
+    async def ids_detections(
+        token: _Session,
+        uav_id: _FILTER = None,
+        run_id: _FILTER = None,
+        status: Literal["normal", "anomaly", "insufficient"] | None = None,
+        limit: _LIMIT = 20,
+        offset: _OFFSET = 0,
+    ) -> dict[str, object]:
+        return await call(
+            lambda service: service.ids_detections(token, uav_id, run_id, status, limit, offset)
+        )
+
+    @app.get("/api/ids/models")
+    async def ids_models(token: _Session) -> dict[str, object]:
+        await call(lambda service: service.ids_research(token))
+        benchmark_state, benchmark = await asyncio.to_thread(
+            _research_report, models_dir, "uavids-metrics.json", "dataset-replay"
+        )
+        anomaly_state, anomaly = await asyncio.to_thread(
+            _research_report, models_dir, "synthetic-metrics.json", "synthetic"
+        )
+        states = {benchmark_state, anomaly_state}
+        state = "degraded" if "degraded" in states else (
+            "healthy" if "healthy" in states else "unavailable"
+        )
+        return {"state": state, "benchmark": benchmark, "anomaly": anomaly}
+
+    @app.get("/api/ids/replay")
+    async def ids_replay(token: _Session) -> dict[str, object]:
+        await call(lambda service: service.ids_research(token))
+        state, replay = await asyncio.to_thread(
+            _research_report, models_dir, "uavids-replay.json", "dataset-replay"
+        )
+        if replay is not None:
+            _, benchmark = await asyncio.to_thread(
+                _research_report, models_dir, "uavids-metrics.json", "dataset-replay"
+            )
+            if (
+                benchmark is None
+                or benchmark.get("model_version") != replay["model_version"]
+                or replay.get("source") != "UAVIDS-2025"
+                or not isinstance(replay.get("examples"), list)
+            ):
+                state, replay = "degraded", None
+        return {**(replay or {}), "state": state}
+
     @app.post("/api/incidents", status_code=201)
     async def create_incident(
         body: NewIncident, token: _WriteSession, uav_id: _FILTER = None
@@ -541,6 +661,7 @@ def main() -> int:
     serve.add_argument("--runtime-dir", type=Path, required=True)
     serve.add_argument("--port", type=_port, default=8443)
     serve.add_argument("--intake-port", type=_port, default=9443)
+    serve.add_argument("--models-dir", type=Path, help="Locally trained models and evaluation reports")
     args = parser.parse_args()
     try:
         runtime = resolve_runtime_directory(args.runtime_dir)
@@ -562,6 +683,7 @@ def main() -> int:
             port=args.port,
             intake_port=args.intake_port,
             on_intake_failure=stop_on_failure,
+            models_dir=args.models_dir,
         )
         server = uvicorn.Server(
             uvicorn.Config(

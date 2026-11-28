@@ -15,7 +15,10 @@ const chartMetrics = [
   ["armed", "Armed state", "#cbe86a", "", "y3", ["HEARTBEAT"]]
 ];
 const historyPage = page === "/history";
-const telemetryPage = page === "/" || historyPage;
+const flightPage = page === "/telemetry";
+const telemetryPage = flightPage || historyPage;
+const securityOverviewPage = page === "/";
+const detectionPageSize = 25;
 let offset = 0;
 let pending;
 let refreshAgain = false;
@@ -32,6 +35,13 @@ let historyRun;
 let historyAnchor;
 let historyNewestId;
 let incidentScope = "";
+let detectionOffset = 0;
+let detectionNextOffset = null;
+let detectionFilters = {};
+let idsChartKey;
+let replayExamples = [];
+let replayIndex = 0;
+let replayTimer;
 
 function display(value) {
   return value === null || value === undefined || value === "" ? dash : String(value);
@@ -134,6 +144,75 @@ function table(id, rows, columns, empty) {
 
 function source(value) {
   return {sitl: "ArduPilot SITL", synthetic: "Synthetic fixture"}[value] || dash;
+}
+
+function profileLabel(value) {
+  return {
+    synthetic: "Synthetic fixture",
+    "sitl-signed": "Signed SITL",
+    "sitl-unsigned": "Unsigned SITL",
+    "dataset-replay": "Recorded dataset replay",
+    multiple: "Multiple profiles",
+    mixed: "Multiple profiles"
+  }[value] || value || "Unknown";
+}
+
+function indicator(value, labels, positive) {
+  return [labels[value] || "Unknown", value === positive ? "good" : "warning"];
+}
+
+function mlHealth(value) {
+  return indicator(value, {
+    healthy: "Healthy", degraded: "Degraded", unavailable: "Unavailable", unknown: "Unknown"
+  }, "healthy");
+}
+
+function percent(value) {
+  return Number.isFinite(value) ? (100 * value).toFixed(1) + "%" : dash;
+}
+
+function replayPresentation(record) {
+  return {
+    known: record.known_label,
+    predicted: record.predicted_label,
+    confidence: percent(record.confidence),
+    outcome: record.correct ? "Matches known label" : "Different from known label",
+    tone: record.correct ? "good" : "warning"
+  };
+}
+
+function pauseReplay() {
+  clearInterval(replayTimer);
+  replayTimer = undefined;
+  byId("replay-play").textContent = "Play";
+}
+
+function drawReplay() {
+  const example = replayExamples[replayIndex];
+  if (!example) return;
+  const view = replayPresentation(example);
+  text("replay-known", view.known);
+  text("replay-predicted", view.predicted);
+  text("replay-confidence", view.confidence);
+  text("replay-outcome", view.outcome, view.tone);
+  text("replay-position", (replayIndex + 1) + " of " + replayExamples.length);
+  byId("replay-previous").disabled = replayIndex === 0;
+  byId("replay-next").disabled = replayIndex >= replayExamples.length - 1;
+  byId("replay-play").disabled = replayExamples.length < 2;
+}
+
+function loadReplay(data) {
+  pauseReplay();
+  replayExamples = data.examples ?? [];
+  replayIndex = 0;
+  const available = replayExamples.length > 0;
+  byId("replay-content").hidden = !available;
+  text("replay-state", available ? "Offline replay" : "Unavailable", available ? "good" : "warning");
+  text("replay-source", available
+    ? [data.source, data.model_version, "Uncalibrated model confidence"].filter(Boolean).join(" · ")
+    : data.state === "degraded" ? "Replay artifacts are incompatible or unreadable."
+      : "Train the offline benchmark to generate held-out replay examples.");
+  if (available) drawReplay();
 }
 
 // Per-metric freshness from actual observation timestamps. Missing != stale != unavailable.
@@ -392,7 +471,7 @@ async function refreshRunChoices(id, run, signal) {
   }
 }
 
-async function overview(id, signal) {
+async function telemetry(id, signal) {
   if (!id) return resetOverview("Unavailable", "No UAVs are available to this account.");
   const option = uav.selectedOptions[0];
   let snapshot;
@@ -466,6 +545,202 @@ async function overview(id, signal) {
     return chartMessage("No observations in the selected UAV’s current run.");
   }
   await drawLiveChart(snapshot);
+}
+
+async function drawAnomalyChart(windows) {
+  const chart = byId("ids-chart");
+  const state = byId("ids-chart-state");
+  const rows = windows.filter((row) => Number.isFinite(row.score))
+    .sort((a, b) => a.window_end.localeCompare(b.window_end));
+  if (!rows.length || !window.Plotly) {
+    idsChartKey = undefined;
+    chart.hidden = true;
+    state.hidden = false;
+    text("ids-chart-state", "No scored windows in this scope.");
+    return;
+  }
+  const key = JSON.stringify(rows.map(({id, score, threshold}) => [id, score, threshold]));
+  if (idsChartKey === key) return;
+  state.hidden = true;
+  chart.hidden = false;
+  const x = rows.map((row) => plotTime(row.window_end));
+  await window.Plotly.react(chart, [
+    {
+      x, y: rows.map((row) => row.score), name: "Score", type: "scatter", mode: "markers",
+      text: rows.map((row) => profileLabel(row.profile)),
+      marker: {size: 8, color: rows.map((row) => row.status === "anomaly" ? "#ffaf7b" : "#cbe86a")},
+      hovertemplate: "%{text}<br>Score %{y:.3f}<extra></extra>"
+    },
+    {
+      x, y: rows.map((row) => row.threshold), name: "Advisory threshold", type: "scatter", mode: "markers",
+      marker: {size: 7, color: "#a5b3a8", symbol: "line-ew"},
+      hovertemplate: "Threshold %{y:.3f}<extra></extra>"
+    }
+  ], {
+    paper_bgcolor: "#1b1c18", plot_bgcolor: "#1b1c18", font: {color: "#d4d5cd"},
+    margin: {l: 50, r: 18, t: 16, b: 55}, legend: {orientation: "h"},
+    xaxis: {type: "date", title: {text: "Window end (UTC)"}, gridcolor: "#3b4038"},
+    yaxis: {gridcolor: "#3b4038", zerolinecolor: "#3b4038"}
+  }, {responsive: true, displayModeBar: false});
+  idsChartKey = key;
+}
+
+async function securityOverview(id, signal) {
+  const summary = role !== "administrator" && !id ? {} :
+    await api(url("/api/ids/overview", {uav_id: id}), {signal});
+  signal.throwIfAborted();
+  text("ids-connection", ...indicator(summary.connection, {
+    connected: "Connected", disconnected: "Disconnected", suspended: "Suspended"
+  }, "connected"));
+  text("ids-profile", profileLabel(summary.profile));
+  text("ids-gateways", summary.authenticated_gateways);
+  text("ids-accepted", summary.accepted_messages);
+  text("ids-verified", summary.verified_messages);
+  if (role === "viewer") return;
+  text("ids-health", ...mlHealth(summary.ml_state));
+  text("ids-rejected", summary.rejected_messages);
+  text("ids-anomalies", summary.anomalies);
+  text("ids-open", summary.open_incidents);
+  for (const level of ["critical", "warning", "informational"]) {
+    text("ids-" + level, summary.alert_counts?.[level], level);
+  }
+  table("ids-events", summary.recent_events ?? [], [
+    ["Time (UTC)", "at_utc"], ["UAV", "uav_id"], ["Reason", "reason"], ["Run", "run_id"]
+  ], id || role === "administrator" ? "No security events recorded in this scope." : "No UAV is assigned.");
+  await drawAnomalyChart(summary.recent_windows ?? []);
+}
+
+function detectionEvidence(row) {
+  const details = element("details");
+  details.className = "detection-evidence";
+  details.append(element("summary", "View evidence"));
+  const list = element("dl");
+  for (const [name, value] of Object.entries(row.feature_values ?? {})) {
+    list.append(element("dt", name.replaceAll("_", " ")), element("dd", Number.isFinite(value) ? value.toFixed(3) : value));
+  }
+  if (row.alert_id) list.append(element("dt", "Alert"), element("dd", row.alert_id));
+  for (const event of row.evidence ?? []) {
+    list.append(element("dt", "Security event " + event.event_id), element("dd", event.reason + " · " + event.at_utc));
+  }
+  if (!list.childElementCount) list.append(element("dd", "No additional evidence."));
+  details.append(list);
+  return details;
+}
+
+async function intrusion(id, signal) {
+  const result = role === "operator" && !id ? {rows: []} : await api(url("/api/ids/detections", {
+    ...detectionFilters, uav_id: id, offset: detectionOffset, limit: detectionPageSize
+  }), {signal});
+  signal.throwIfAborted();
+  detectionNextOffset = result.next_offset ?? null;
+  text("detection-page", "Page " + (detectionOffset / detectionPageSize + 1));
+  byId("detection-previous").disabled = detectionOffset === 0;
+  byId("detection-next").disabled = detectionNextOffset === null;
+  table("detections", result.rows, [
+    ["Window end (UTC)", "window_end"], ["UAV", "uav_id"], ["Run", "run_id"],
+    ["Profile", (row) => profileLabel(row.profile)],
+    ["Assessment", (row) => ({normal: "Normal", anomaly: "Anomaly", insufficient: "Insufficient observations"})[row.status]],
+    ["Source", (row) => ({ml: "ML advisory", hybrid: "Rule and ML evidence"})[row.detection_source]],
+    ["Severity", "severity"],
+    ["Score / threshold", (row) => Number.isFinite(row.score)
+      ? row.score.toFixed(3) + " / " + (Number.isFinite(row.threshold) ? row.threshold.toFixed(3) : dash) : dash],
+    ["Model", "model_version"], ["Evidence", detectionEvidence]
+  ], id || role === "administrator" ? "No communication assessments match these filters." : "No UAV is assigned.");
+}
+
+function drawModelAnalytics(benchmark, anomaly) {
+  text("benchmark-description", benchmark
+    ? [benchmark.source, benchmark.model_version].filter(Boolean).join(" · ")
+    : "No offline benchmark results are available.");
+  text("anomaly-description", anomaly
+    ? [profileLabel(anomaly.profile), anomaly.model_version].filter(Boolean).join(" · ")
+    : "No runtime anomaly evaluation is available.");
+
+  const metricColumns = [
+    ["Accuracy", (row) => percent(row.accuracy)], ["Precision", (row) => percent(row.precision)],
+    ["Recall", (row) => percent(row.recall)],
+    ["False positives", (row) => percent(row.false_positive_rate)],
+    ["False negatives", (row) => percent(row.false_negative_rate)],
+    ["PR-AUC", (row) => percent(row.pr_auc)],
+    ["p95 inference (ms)", (row) => (row.inference_latency_p95_ms ?? row.inference_latency_ms?.p95)?.toFixed(3)]
+  ];
+  const modelMetrics = [];
+  for (const task of ["binary", "multiclass"]) {
+    for (const [key, label] of [["random_forest", "Random Forest"], ["baseline", "Dummy"]]) {
+      const metrics = benchmark?.[task]?.[key];
+      if (metrics) modelMetrics.push({model: label, task, ...metrics});
+    }
+  }
+  table("benchmark-metrics", modelMetrics, [
+    ["Model", "model"], ["Task", "task"], ...metricColumns,
+    ["Macro F1", (row) => percent(row.macro_f1)], ["Weighted F1", (row) => percent(row.weighted_f1)],
+    ["Training (s)", (row) => row.training_seconds?.toFixed(2)], ["Model bytes", "model_size_bytes"]
+  ], "Train the benchmark to see measured results.");
+
+  const multiclass = benchmark?.multiclass?.random_forest;
+  byId("benchmark-details").hidden = !multiclass;
+  if (multiclass) {
+    const split = benchmark.split;
+    const partitions = ["train", "validation", "test"].filter((key) => split?.[key])
+      .map((key) => ({partition: key, ...split[key]}));
+    text("benchmark-split-description", split
+      ? "Shared endpoint pairs " + display(split.endpoint_pair_overlap)
+        + " · Shared predictor vectors " + display(split.predictor_vector_overlap)
+      : "Split information is unavailable.");
+    table("benchmark-split", partitions, [
+      ["Partition", "partition"], ["Rows", "rows"], ["Endpoint pairs", "endpoint_pairs"],
+      ...multiclass.labels.map((label) => [label, (row) => row.class_counts?.[label]])
+    ], "Split sizes are unavailable.");
+    const classes = Array.isArray(multiclass.per_class) ? multiclass.per_class :
+      Object.entries(multiclass.per_class ?? {}).map(([label, stats]) => ({label, ...stats}));
+    table("benchmark-classes", classes, [
+      ["Class", "label"], ["Precision", (row) => percent(row.precision)], ["Recall", (row) => percent(row.recall)],
+      ["F1", (row) => percent(row.f1 ?? row["f1-score"])], ["Support", "support"]
+    ], "Per-class results are unavailable.");
+    const labels = multiclass.labels ?? [];
+    const matrix = (multiclass.confusion_matrix ?? []).map((counts, index) => ({label: labels[index], counts}));
+    table("benchmark-confusion", matrix, [
+      ["Known ↓ / predicted →", "label"], ...labels.map((label, index) => [label, (row) => row.counts[index]])
+    ], "Confusion matrix is unavailable.");
+    const importances = Array.isArray(multiclass.feature_importance) ? multiclass.feature_importance :
+      Object.entries(multiclass.feature_importance ?? {}).map(([feature, importance]) => ({feature, importance}));
+    table("benchmark-importance", importances.sort((a, b) => (b.importance ?? b.mean) - (a.importance ?? a.mean)).slice(0, 8), [
+      ["Feature", "feature"], ["Importance", (row) => (row.importance ?? row.mean)?.toFixed(4)]
+    ], "Feature importance is unavailable.");
+  }
+
+  const anomalyRows = anomaly?.metrics ? [{...anomaly.metrics, inference_latency_ms: anomaly.inference_latency_ms}] : [];
+  table("anomaly-metrics", anomalyRows, [
+    ...metricColumns, ["F1", (row) => percent(row.f1)], ["Coverage", (row) => percent(row.coverage)],
+    ["Recall incl. unscored windows", (row) => percent(row.recall_including_unscored)]
+  ], "Train the synthetic anomaly model to see measured results.");
+  const scenarios = Array.isArray(anomaly?.per_scenario) ? anomaly.per_scenario :
+    Object.entries(anomaly?.per_scenario ?? {}).map(([scenario, values]) => ({scenario, ...values}));
+  table("anomaly-scenarios", scenarios, [
+    ["Held-out scenario", "scenario"], ["Windows", (row) => row.windows ?? row.total],
+    ["Scored", "scored_windows"], ["Flagged", "detected_windows"], ["Sessions", "sessions"]
+  ], "No per-scenario results are available.");
+  const comparison = anomaly?.comparison;
+  byId("anomaly-comparison").hidden = !comparison;
+  if (comparison) {
+    text("anomaly-comparison-scope", comparison.scope);
+    const methods = [["rule_only", "Rules only"], ["ml_only", "ML only"], ["hybrid", "Hybrid"]];
+    table("anomaly-comparison-results", methods.map(([key, label]) => ({
+      label, ...comparison[key], inference_latency_ms: comparison[key]?.decision_latency_ms
+    })), [
+      ["Method", "label"], ...metricColumns.filter(([label]) => label !== "PR-AUC"),
+      ["Coverage", (row) => percent(row.coverage)]
+    ], "No detection comparison is available.");
+  }
+}
+
+async function analytics(_id, signal) {
+  const [models, replay] = await Promise.all([
+    api("/api/ids/models", {signal}), api("/api/ids/replay", {signal})
+  ]);
+  signal.throwIfAborted();
+  drawModelAnalytics(models.benchmark, models.anomaly);
+  loadReplay(replay);
 }
 
 async function history(id, signal) {
@@ -585,7 +860,7 @@ async function security(id, signal) {
   for (const level of levels) text(level, summary.alerts[level], level);
   const linked = new Set(incidents.map((row) => row.alert_id));
   table("alerts", alerts, [
-    ["Last seen (UTC)", "last_seen_at"], ["UAV", "uav_id"], ["Rule", "kind"],
+    ["Last seen (UTC)", "last_seen_at"], ["UAV", "uav_id"], ["Category", "kind"],
     ["Severity", (row) => {
       const badge = element("span", row.severity);
       badge.className = "pill";
@@ -639,7 +914,10 @@ async function admin(id, signal) {
   suspend.textContent = devices[0].suspended ? "Resume UAV" : "Suspend UAV";
 }
 
-const loaders = {"/": overview, "/history": history, "/security": security, "/administration": admin};
+const loaders = {
+  "/": securityOverview, "/intrusion": intrusion, "/ml": analytics,
+  "/telemetry": telemetry, "/history": history, "/security": security, "/administration": admin
+};
 
 async function refresh() {
   if (telemetryPage && pending) {
@@ -651,16 +929,16 @@ async function refresh() {
   const controller = new AbortController();
   pending = controller;
   discardTelemetryResponse = false;
-  const timeout = telemetryPage ? setTimeout(() => {
-    controller.abort(new DOMException("Telemetry request timed out.", "TimeoutError"));
+  const timeout = telemetryPage || securityOverviewPage ? setTimeout(() => {
+    controller.abort(new DOMException("Refresh timed out.", "TimeoutError"));
   }, 5000) : undefined;
   try {
-    await loaders[page](uav.value, controller.signal);
+    await loaders[page](uav?.value ?? "", controller.signal);
     controller.signal.throwIfAborted();
-    if (telemetryPage && byId("feedback").dataset.error === "true") feedback();
+    if ((telemetryPage || securityOverviewPage) && byId("feedback").dataset.error === "true") feedback();
   } catch (error) {
     if (controller.signal.aborted ? controller.signal.reason?.name !== "TimeoutError" : error.name === "AbortError") return;
-    if (page === "/") {
+    if (flightPage) {
       if (chartView) {
         text("connection", "Unknown", "warning");
         text("freshness", "Unavailable", "warning");
@@ -669,6 +947,15 @@ async function refresh() {
       } else {
         resetOverview("Unknown", "Telemetry could not be refreshed.");
       }
+    }
+    if (securityOverviewPage) {
+      text("ids-connection", "Unknown", "warning");
+      if (byId("ids-health")) text("ids-health", "Unknown", "warning");
+    }
+    if (page === "/intrusion") text("detections", "Could not load communication assessments.");
+    if (page === "/ml") {
+      drawModelAnalytics(null, null);
+      loadReplay({examples: []});
     }
     if (historyPage) feedback("Could not refresh history. The last loaded observations are shown.", true);
     if (page === "/security") for (const item of ["alerts", "incidents", "events"]) text(item, "Could not load records.");
@@ -712,9 +999,22 @@ logout?.addEventListener("click", () => action(logout, async () => {
 }));
 uav?.addEventListener("change", () => {
   offset = 0;
+  detectionOffset = 0;
   historyAnchor = undefined;
   feedback();
-  if (page === "/") resetOverview("Loading…", "Loading telemetry…");
+  if (flightPage) resetOverview("Loading…", "Loading telemetry…");
+  if (securityOverviewPage) {
+    for (const id of ["ids-profile", "ids-gateways", "ids-accepted", "ids-verified", "ids-rejected",
+      "ids-anomalies", "ids-open", "ids-critical", "ids-warning", "ids-informational"]) {
+      if (byId(id)) text(id, dash);
+    }
+    text("ids-connection", "Checking…");
+    if (byId("ids-health")) text("ids-health", "Checking…");
+    if (byId("ids-events")) {
+      text("ids-events", "Loading…");
+      drawAnomalyChart([]);
+    }
+  }
   if (historyPage) {
     historyFilters.run_id = "";
     byId("filters").elements.run_id.value = "";
@@ -776,6 +1076,43 @@ byId("next")?.addEventListener("click", () => {
   refresh();
 });
 byId("severity")?.addEventListener("change", refresh);
+bindForm("detection-filters", (data) => {
+  detectionFilters = {...data, run_id: data.run_id.trim()};
+  detectionOffset = 0;
+  return refresh();
+});
+byId("detection-previous")?.addEventListener("click", () => {
+  detectionOffset = Math.max(0, detectionOffset - detectionPageSize);
+  refresh();
+});
+byId("detection-next")?.addEventListener("click", () => {
+  if (detectionNextOffset === null) return;
+  detectionOffset = detectionNextOffset;
+  refresh();
+});
+byId("replay-previous")?.addEventListener("click", () => {
+  pauseReplay();
+  replayIndex = Math.max(0, replayIndex - 1);
+  drawReplay();
+});
+byId("replay-next")?.addEventListener("click", () => {
+  pauseReplay();
+  replayIndex = Math.min(replayExamples.length - 1, replayIndex + 1);
+  drawReplay();
+});
+byId("replay-play")?.addEventListener("click", () => {
+  if (replayTimer !== undefined) return pauseReplay();
+  if (replayIndex >= replayExamples.length - 1) {
+    replayIndex = 0;
+    drawReplay();
+  }
+  byId("replay-play").textContent = "Pause";
+  replayTimer = setInterval(() => {
+    replayIndex++;
+    drawReplay();
+    if (replayIndex >= replayExamples.length - 1) pauseReplay();
+  }, 1400);
+});
 bindForm("incident-form", async (data, form) => {
   await api(url("/api/incidents", {uav_id: incidentScope}), {method: "POST", data});
   form.hidden = true;
@@ -821,6 +1158,11 @@ byId("suspend")?.addEventListener("click", (event) => {
 });
 
 if (role) refresh();
+if (role && securityOverviewPage) {
+  setInterval(() => {
+    if (!document.hidden && !pending) refresh();
+  }, 5000);
+}
 if (role && telemetryPage) {
   setInterval(() => {
     if (!document.hidden && !pending && !historyPaused) refresh();

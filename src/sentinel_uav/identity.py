@@ -6,7 +6,7 @@ import io
 import math
 import re
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from getpass import getpass
@@ -18,6 +18,7 @@ from cryptography.exceptions import InvalidKey
 from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
 
 from sentinel_uav.database import open_database, write_transaction
+from sentinel_uav.ids import list_detections, security_overview
 from sentinel_uav.monitoring import INCIDENT_STATUSES, SEVERITIES
 from sentinel_uav.secure.store import prepare_store
 from sentinel_uav.telemetry.store import MAX_HISTORY_LIMIT, _utc_string, chart_series
@@ -44,6 +45,7 @@ _UAV_SECURITY_ACTIONS = {
     "create_incident",
     "update_incident",
     "monitoring_summary",
+    "ids_detections",
 }
 _DUMMY_HASH = Argon2id(
     salt=token_bytes(16), length=32, iterations=2, lanes=1, memory_cost=19456
@@ -442,7 +444,7 @@ class Identity:
         with self._authorized(token, "alerts", uav_id):
             return _records(
                 self.db.execute(
-                    """SELECT * FROM monitoring_alerts WHERE (? IS NULL OR uav_id = ?)
+                    """SELECT * FROM all_monitoring_alerts WHERE (? IS NULL OR uav_id = ?)
                    AND (? IS NULL OR severity = ?)
                    ORDER BY last_seen_at DESC, id DESC LIMIT ? OFFSET ?""",
                     (uav_id, uav_id, severity, severity, *_page(limit, offset)),
@@ -469,7 +471,7 @@ class Identity:
             incidents = dict.fromkeys(INCIDENT_STATUSES, 0)
             alerts.update(
                 self.db.execute(
-                    """SELECT severity, count(*) FROM monitoring_alerts
+                    """SELECT severity, count(*) FROM all_monitoring_alerts
                    WHERE (? IS NULL OR uav_id = ?) GROUP BY severity""",
                     (uav_id, uav_id),
                 ).fetchall()
@@ -483,6 +485,28 @@ class Identity:
             )
             return {"alerts": alerts, "incidents": incidents}
 
+    def ids_overview(
+        self, token: str, uav_id: str | None, is_connected: Callable[[str], bool]
+    ) -> dict[str, object]:
+        with self._authorized(token, "registry", uav_id) as (_, role):
+            return security_overview(
+                self.db, uav_id=uav_id, is_connected=is_connected,
+                include_security=role in {"administrator", "operator"},
+            )
+
+    def ids_detections(
+        self, token: str, uav_id: str | None, run_id: str | None,
+        status: str | None, limit: int, offset: int,
+    ) -> dict[str, object]:
+        with self._authorized(token, "ids_detections", uav_id):
+            return list_detections(
+                self.db, uav_id=uav_id, run_id=run_id, status=status, limit=limit, offset=offset,
+            )
+
+    def ids_research(self, token: str) -> None:
+        with self._authorized(token, "ids_research"):
+            pass
+
     def create_incident(
         self, token: str, uav_id: str | None, alert_id: str, note: str
     ) -> int | None:
@@ -490,7 +514,7 @@ class Identity:
             at = _utc_string(datetime.now(UTC))
             row = self.db.execute(
                 """INSERT INTO incidents (alert_id, uav_id, note, created_at, updated_at)
-                   SELECT id, uav_id, ?, ?, ? FROM monitoring_alerts
+                   SELECT id, uav_id, ?, ?, ? FROM all_monitoring_alerts
                    WHERE id = ? AND (? IS NULL OR uav_id = ?) RETURNING id""",
                 (note, at, at, alert_id, uav_id, uav_id),
             ).fetchone()
@@ -589,6 +613,7 @@ class Identity:
             actor, role = (None, None) if row is None else (row[0], row[1])
             allowed = role in _ROLES and (
                 action in ("logout", "audit_history", "session", "status")
+                or (action == "ids_research" and role in {"administrator", "operator"})
                 or (
                     role == "administrator"
                     and (action in _ADMIN_ACTIONS or action in _UAV_SECURITY_ACTIONS)
