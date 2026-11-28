@@ -3,9 +3,10 @@
 (() => {
   const root = document.documentElement;
   const storageKey = "sentinel-theme";
-  root.dataset.theme = "light";
+  root.dataset.theme = "dark";
   try {
-    if (localStorage.getItem(storageKey) === "dark") root.dataset.theme = "dark";
+    const saved = localStorage.getItem(storageKey);
+    if (saved === "light" || saved === "dark") root.dataset.theme = saved;
   } catch {
     // The toggle still works for this page when storage is unavailable.
   }

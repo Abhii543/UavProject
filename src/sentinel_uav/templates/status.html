@@ -3,7 +3,7 @@
 <span class="brand-name">Sentinel UAV<small>Security operations</small></span>
 {%- endmacro %}
 {% macro theme_toggle() -%}
-<button id="theme-toggle" type="button" aria-pressed="false" hidden>Dark mode</button>
+<button id="theme-toggle" type="button" aria-pressed="true" hidden>Dark mode</button>
 {%- endmacro %}
 {% macro chart_controls(overview) %}
 <div class="form-row">
@@ -20,7 +20,7 @@
 </div>
 {% endmacro -%}
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">

@@ -13,10 +13,11 @@ GCS_JS = ROOT / "src" / "sentinel_uav" / "static" / "gcs.js"
 @pytest.mark.parametrize(
     ("saved_theme", "expected"),
     [
-        (None, ["light", "false", "dark", "true", "dark", "light", "false", "light"]),
+        (None, ["dark", "true", "light", "false", "light", "dark", "true", "dark"]),
+        ("light", ["light", "false", "dark", "true", "dark", "light", "false", "light"]),
         ("dark", ["dark", "true", "light", "false", "light", "dark", "true", "dark"]),
-        ("invalid", ["light", "false", "dark", "true", "dark", "light", "false", "light"]),
-        ("blocked", ["light", "false", "dark", "true", "blocked", "light", "false", "blocked"]),
+        ("invalid", ["dark", "true", "light", "false", "light", "dark", "true", "dark"]),
+        ("blocked", ["dark", "true", "light", "false", "blocked", "dark", "true", "blocked"]),
     ],
 )
 def test_theme_toggle_restores_and_saves_the_browser_preference(
@@ -65,6 +66,8 @@ def test_security_landing_preserves_telemetry_and_role_separation() -> None:
     template = env.get_template("status.html")
 
     overview = template.render(page="/", role="operator", uavs=[])
+    assert '<html lang="en" data-theme="dark">' in overview
+    assert '<html lang="en" data-theme="dark">' in template.render(page="/", role=None)
     assert "<h1>Security overview</h1>" in overview
     assert 'id="ids-events"' in overview
     assert 'href="/telemetry"' in overview
