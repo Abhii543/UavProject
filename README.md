@@ -75,7 +75,7 @@ Setup creates a browser-only CA, a loopback HTTPS certificate, and a signed revo
 
 Setup trains the bundled synthetic Isolation Forest baseline once and reuses compatible artifacts on later runs. It preserves incompatible existing files and tells you how to select a new directory. An existing `major-models` directory with a synthetic manifest is selected when the portable model directory has not been created. Configure an alternate trusted directory with `SENTINEL_MODELS_DIR` before setup and startup. Model serialization requires trusted locally produced files.
 
-UAVIDS-2025 replay uses the locally trained Random Forest and needs an audited local CSV, which is obtained separately. The anomaly model for signed SITL requires matching signed training data and a compatible artifact. The synthetic model covers the cybersecurity profile. [Dataset provenance and access](docs/MAJOR_DATASETS.md)
+UAVIDS-2025 replay uses the locally trained Random Forest and the benchmark CSV bundled in [datasets](datasets/README.md). The anomaly model for signed SITL requires matching signed training data and a compatible artifact. The synthetic model covers the cybersecurity profile. [Dataset provenance and access](docs/MAJOR_DATASETS.md)
 
 ### Enable live ML scoring for signed SITL
 
@@ -95,17 +95,17 @@ After landing and exiting the flight menu, run `bash scripts/restart.sh sitl` to
 
 ### Enable recorded dataset replay
 
-To add dataset replay after setup, run the existing benchmark once with your CSV. Its outputs will appear in **ML analytics**. The following examples use the default portable model directory.
+After setup, run the benchmark once from the project folder. Both commands use the bundled CSV and save the results in the default portable model directory. Refresh **ML analytics** to see the results and replay examples.
 
 ```bash
-read -r -p 'Path to UAVIDS-2025.csv: ' dataset
-.venv-sentinel-linux/bin/python -m sentinel_uav.ml.benchmark --dataset "$dataset" \
+.venv-sentinel-linux/bin/python -m sentinel_uav.ml.benchmark \
+  --dataset datasets/UAVIDS-2025.csv \
   --output "$HOME/.local/state/sentinel-uav/portable-models"
 ```
 
 ```powershell
-$dataset = Read-Host 'Path to UAVIDS-2025.csv'
-.\.venv-sentinel-windows\Scripts\python.exe -m sentinel_uav.ml.benchmark --dataset "$dataset" `
+.\.venv-sentinel-windows\Scripts\python.exe -m sentinel_uav.ml.benchmark `
+  --dataset .\datasets\UAVIDS-2025.csv `
   --output (Join-Path $env:LOCALAPPDATA 'SentinelUav\portable-models')
 ```
 

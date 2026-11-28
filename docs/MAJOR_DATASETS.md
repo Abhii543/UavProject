@@ -1,6 +1,6 @@
 # Major project dataset audit
 
-Read-only audit on 28 November 2026. The three original datasets and the extracted UAV-NIDD files stay outside the checkout. File hashes were calculated locally and the two published MD5s were checked against Zenodo. Counts below describe the inspected files before model preprocessing.
+Read-only audit on 28 November 2026. The audit used source copies held outside the checkout. File hashes were calculated locally and the two published MD5s were checked against Zenodo. Counts below describe the inspected files before model preprocessing. The repository now includes the publisher's unchanged [UAVIDS-2025 benchmark CSV](../datasets/README.md).
 
 ## Provenance and fingerprints
 
