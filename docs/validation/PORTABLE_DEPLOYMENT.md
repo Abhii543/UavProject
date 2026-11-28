@@ -28,6 +28,16 @@ A stationary follow-up verified that **Exit** returned status 0 and released the
 
 The public application baseline reported 132 passing tests and three opt-in skips on Windows. The final targeted launcher, flight menu, and signed-workflow tests reported seven passes. Ruff, strict mypy, the dependency lock check, and the staged whitespace check passed.
 
+## Local signed-model follow-up
+
+The signed anomaly scorer uses a separate profile from the synthetic demo. The optional [signed model trainer](../../scripts/train_signed_ids.py) reads only complete windows from selected closed ArduCopter runs with verified receipts. Fitting, calibration, and holdout use disjoint runs. The reference filter keeps windows with at least 0.5 heartbeat per second and a maximum five-second observed heartbeat gap.
+
+The local model used 221 fit windows, 103 calibration windows and 16 holdout windows. It flagged three holdout windows. This is an advisory baseline from one simulator installation. The holdout is a reference sample without signed attack labels. The runtime caches the model lookup and reads the new model at the next launcher restart.
+
+On 28 November 2026, the published scorer loaded the artifact on a private snapshot of the active signed database and produced six normal assessments. The verified model was installed locally while the managed simulator stayed ready. Seven focused tests, Ruff and mypy passed.
+
+The running dashboard had cached its model lookup before installation. After verifying fresh signed telemetry showed the simulator landed and disarmed, a managed restart restored the dashboard and signed gateway. The new run committed 417 verified signed observations and its first assessment from the locally trained model.
+
 ## Reproduce the manual check
 
 1. In Ubuntu run `bash scripts/setup.sh sitl`, then `bash scripts/start.sh sitl`. If the menu is closed, reopen it with `bash scripts/console.sh tui`.

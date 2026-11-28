@@ -147,7 +147,7 @@ class SecureStore:
     ) -> Result:
         with write_transaction(self._db):
             now = now() if callable(now) else now
-            reg = self._authorize(fingerprint, now)
+            reg = self.authorized_registration(fingerprint, now)
             if reg is None:
                 return self._reject("gateway_not_authorized", fingerprint, run_id)
             if not _is_run_id(run_id):
@@ -190,7 +190,7 @@ class SecureStore:
     ) -> Result:
         with write_transaction(self._db):
             now = now() if callable(now) else now
-            reg = self._authorize(fingerprint, now)
+            reg = self.authorized_registration(fingerprint, now)
             if reg is None:
                 return self._reject(
                     "gateway_not_authorized", fingerprint, record.run_id
@@ -265,7 +265,7 @@ class SecureStore:
             ),
         )
 
-    def _authorize(self, fingerprint: str, now: datetime) -> Registration | None:
+    def authorized_registration(self, fingerprint: str, now: datetime) -> Registration | None:
         row = self._db.execute(
             """SELECT * FROM main.gateway_registrations AS g
                WHERE fingerprint = ? AND revoked_at_utc IS NULL AND expires_at_utc > ?

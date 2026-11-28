@@ -44,7 +44,7 @@ class IntakeServer:
         self.failed = Event()
         self._guards = Lock()
         self._clients: set[str] = set()
-        self._active_runs: dict[str, str] = {}
+        self._active_runs: dict[str, tuple[str, datetime]] = {}
         self._connection_slots = Semaphore(MAX_CONNECTIONS)
         self._database_slots = Semaphore(MAX_DATABASE_JOBS)
         self._handlers = ThreadPoolExecutor(max_workers=MAX_CONNECTIONS)
@@ -55,7 +55,12 @@ class IntakeServer:
 
     def run_connected(self, run_id: str) -> bool:
         with self._guards:
-            return run_id in self._active_runs.values()
+            return any(active == run_id for active, _ in self._active_runs.values())
+
+    def active_channels(self) -> dict[str, datetime]:
+        """Snapshot admitted TLS 1.3 channels and their handshake times by run."""
+        with self._guards:
+            return dict(self._active_runs.values())
 
     def __enter__(self) -> "IntakeServer":
         self._context = server_context(self.runtime_dir)
@@ -140,6 +145,7 @@ class IntakeServer:
                     if not peer or tls.version() != "TLSv1.3":
                         raise ssl.SSLError
                     fingerprint = hashlib.sha256(peer).hexdigest()
+                    handshake_at = _utc_now()
                 except OSError:
                     if not self._stop.is_set():
                         self._event("tls_handshake_failed")
@@ -159,7 +165,7 @@ class IntakeServer:
                 )
                 if result.status == "ready":
                     with self._guards:
-                        self._active_runs[claimed] = run_id
+                        self._active_runs[claimed] = (run_id, handshake_at)
                 self._reply(tls, result, run_id)
                 if result.status != "ready":
                     return

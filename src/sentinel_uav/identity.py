@@ -17,6 +17,7 @@ from secrets import token_bytes, token_urlsafe
 from cryptography.exceptions import InvalidKey
 from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
 
+from sentinel_uav.communication import communication_evidence, transport_failures
 from sentinel_uav.database import open_database, write_transaction
 from sentinel_uav.ids import list_detections, security_overview
 from sentinel_uav.monitoring import INCIDENT_STATUSES, SEVERITIES
@@ -37,6 +38,8 @@ _ADMIN_ACTIONS = {
     "export_telemetry",
     "export_security",
     "global_audit",
+    "communication_transport_events",
+    "communication_lab",
 }
 _UAV_SECURITY_ACTIONS = {
     "security_events",
@@ -46,6 +49,7 @@ _UAV_SECURITY_ACTIONS = {
     "update_incident",
     "monitoring_summary",
     "ids_detections",
+    "secure_communication",
 }
 _DUMMY_HASH = Argon2id(
     salt=token_bytes(16), length=32, iterations=2, lanes=1, memory_cost=19456
@@ -375,6 +379,22 @@ class Identity:
                 "sampled_at_ms": now.timestamp() * 1000,
                 "chart_samples": chart_samples,
             }
+
+    def secure_communication(
+        self, token: str, uav_id: str, channels: dict[str, datetime]
+    ) -> dict[str, object]:
+        with self._authorized(token, "secure_communication", uav_id):
+            return communication_evidence(
+                self.db, uav_id, channels, position_freshness_ms=_FRESHNESS_MS
+            )
+
+    def communication_transport_events(self, token: str) -> dict[str, object]:
+        with self._authorized(token, "communication_transport_events"):
+            return transport_failures(self.db)
+
+    def authorize_communication_lab(self, token: str) -> None:
+        with self._authorized(token, "communication_lab"):
+            pass
 
     def devices(self, token: str, uav_id: str) -> list[dict[str, object]]:
         with self._authorized(token, "registry", uav_id):

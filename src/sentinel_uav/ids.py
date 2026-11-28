@@ -71,7 +71,7 @@ _RECENT_WINDOWS = 6
 _MAX_WINDOW_OBSERVATIONS = 4096
 
 # Exclude operational status changes, retries and capacity events from rejection counts.
-_INTAKE_REJECTIONS = (
+INTAKE_REJECTIONS = (
     "tls_handshake_failed",
     "gateway_not_authorized",
     "run_not_authorized",
@@ -107,7 +107,7 @@ _INTAKE_REJECTIONS = (
     "signing_key_unavailable",
     "invalid_signing_clock_policy",
 )
-_REJECTION_PARAMETERS = ", ".join("?" for _ in _INTAKE_REJECTIONS)
+_REJECTION_PARAMETERS = ", ".join("?" for _ in INTAKE_REJECTIONS)
 
 
 def _timestamp(at: datetime) -> str:
@@ -274,7 +274,7 @@ def _attributed_evidence(
             WHERE s.run_id = ? AND e.at_utc >= ? AND e.at_utc < ?
               AND (e.reason IN ({_REJECTION_PARAMETERS}) OR e.reason = 'gateway_connection_closed')
             ORDER BY e.at_utc, e.id LIMIT 10""",
-            (run_id, start, end, *_INTAKE_REJECTIONS),
+            (run_id, start, end, *INTAKE_REJECTIONS),
         )
     )
 
@@ -407,7 +407,7 @@ def security_overview(
     overview.update(
         rejected_messages=db.execute(
             f"SELECT count(*) {events} AND e.reason IN ({_REJECTION_PARAMETERS})",
-            (*scoped, *_INTAKE_REJECTIONS),
+            (*scoped, *INTAKE_REJECTIONS),
         ).fetchone()[0],
         anomalies=db.execute(
             """SELECT count(*) FROM all_monitoring_alerts

@@ -1,0 +1,70 @@
+      <section class="status-strip security-status panel" aria-label="Gateway session">
+        <div><span>Communication source</span><strong id="comm-source">Checking…</strong></div>
+        <div><span>Gateway connection</span><strong id="comm-connection" class="pill">Checking…</strong></div>
+        <div><span>Gateway</span><strong id="comm-gateway">—</strong></div>
+        <div><span>Run ID</span><strong id="comm-run">—</strong></div>
+      </section>
+      <section class="security-counts" aria-label="Selected run counts">
+        <div class="metric panel"><h2>Committed observations</h2><strong id="comm-accepted">—</strong></div>
+        <div class="metric panel"><h2>MAVLink signatures verified</h2><strong id="comm-verified">—</strong></div>
+        <div class="metric panel"><h2>Recorded rejections</h2><strong id="comm-rejected">—</strong></div>
+      </section>
+      <div class="section-head communication-heading">
+        <div><h2>Security checks</h2><p class="muted">Evidence for the selected run. Transport badges reflect the current gateway-to-backend session.</p></div>
+        <p class="muted">Sampled (UTC) <time id="comm-sampled">—</time></p>
+      </div>
+      <section class="communication-checks" aria-label="Security checks">
+        {% for id, name, detail in [
+          ('signing', 'MAVLink 2 signing', 'Verifies the original signed MAVLink 2 frames.'),
+          ('tls', 'TLS 1.3 transport encryption', 'The intake listener requires TLS 1.3.'),
+          ('mtls', 'Mutual TLS certificate authentication', 'The intake checks the gateway certificate against its local CA.'),
+          ('replay', 'Replay protection', 'Checks the gateway sequence and, for signed SITL, the MAVLink timestamp floor.'),
+          ('sequence', 'Gateway sequence and freshness validation', 'Checks each envelope sequence and observation timestamp before committing.'),
+          ('integrity', 'Message integrity verification', 'Validation depends on the communication profile.'),
+          ('authorization', 'Gateway identity authorization', 'Checks the enrolled certificate, UAV and run binding, expiry, revocation, and suspension.'),
+          ('position', 'Position freshness', 'Measures age from the latest committed position with coordinates.'),
+          ('policy', 'Zero-Trust policy enforcement', 'Rechecks authorization and input policy for every intake record.')
+        ] %}
+        <article class="panel section communication-check">
+          <div class="section-head"><h3>{{ name }}</h3><strong id="comm-{{ id }}-state" class="pill">Checking…</strong></div>
+          <p id="comm-{{ id }}-detail" class="muted">{{ detail }}</p>
+          <p id="comm-{{ id }}-proof" class="communication-proof"></p>
+          <p id="comm-{{ id }}-denial" class="communication-proof"></p>
+        </article>
+        {% endfor %}
+      </section>
+      <div class="admin-grid">
+        <section class="panel section">
+          <h2>Recent communication</h2>
+          <p class="muted">Committed receipts for this run.</p>
+          <div id="comm-observations" class="table-wrap">Loading…</div>
+        </section>
+        <section class="panel section">
+          <h2>Recent security events</h2>
+          <p class="muted">Events attributed to this run and its gateway certificate.</p>
+          <div id="comm-events" class="table-wrap">Loading…</div>
+        </section>
+      </div>
+      <section class="panel section">
+        <div class="section-head"><h2>Communication history</h2><a href="/history">Open telemetry history</a></div>
+        <div id="comm-runs" class="table-wrap">Loading…</div>
+      </section>
+      {% if role == 'administrator' %}
+      <section class="panel section">
+        <div class="section-head"><h2>Intake handshake failures</h2><strong id="comm-transport-count" class="pill">—</strong></div>
+        <p class="muted">System-wide failures occur before a gateway identity can be attributed. The log does not identify the exact TLS or certificate cause.</p>
+        <div id="comm-transport-events" class="table-wrap">Loading…</div>
+      </section>
+      <section class="panel section">
+        <h2>Security Validation Lab</h2>
+        <p class="muted">Run fixed checks against a temporary loopback intake with disposable certificates, keys, and storage. Each result comes from that isolated backend.</p>
+        <div id="comm-lab" class="form-row">
+          <button type="button" data-check="certificate">Missing client certificate</button>
+          <button type="button" data-check="unsigned">Unsigned MAVLink</button>
+          <button type="button" data-check="replay">Replayed signature</button>
+          <button type="button" data-check="stale">Stale observation</button>
+        </div>
+        <p id="comm-lab-status" role="status"></p>
+        <div id="comm-lab-results" class="table-wrap">No checks run on this page yet.</div>
+      </section>
+      {% endif %}

@@ -2,6 +2,9 @@
 <span class="brand-mark" aria-hidden="true"><span></span></span>
 <span class="brand-name">Sentinel UAV<small>Security operations</small></span>
 {%- endmacro %}
+{% macro theme_toggle() -%}
+<button id="theme-toggle" type="button" aria-pressed="false" hidden>Dark mode</button>
+{%- endmacro %}
 {% macro chart_controls(overview) %}
 <div class="form-row">
   {% if overview %}<label>Run<select id="chart-run"><option value="">Current run</option></select></label>{% endif %}
@@ -21,7 +24,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{{ {'/': 'Security overview', '/intrusion': 'Intrusion detection', '/ml': 'ML analytics', '/telemetry': 'Telemetry', '/history': 'Telemetry history', '/security': 'Security events', '/administration': 'Administration'}[page] if role else 'Sign in' }} | Sentinel UAV</title>
+  <title>{{ {'/': 'Security overview', '/intrusion': 'Intrusion detection', '/ml': 'ML analytics', '/telemetry': 'Telemetry', '/history': 'Telemetry history', '/security': 'Security events', '/secure-communication': 'Secure Communication', '/administration': 'Administration'}[page] if role else 'Sign in' }} | Sentinel UAV</title>
+  <script src="/static/theme.js"></script>
   <link rel="stylesheet" href="/static/gcs.css">
   {% if role and (page in ['/telemetry', '/history'] or (role != 'viewer' and page == '/')) %}
   <script src="/static/plotly-basic.min.js" defer></script>
@@ -33,6 +37,7 @@
 <main class="login-shell">
   <header class="login-masthead">
     <div class="brand">{{ brand() }}</div>
+    {{ theme_toggle() }}
   </header>
   <section class="login-story" aria-labelledby="login-story-title">
     <h2 id="login-story-title">UAV communication<br><span>security</span></h2>
@@ -55,8 +60,8 @@
   <aside class="rail">
     <a class="brand" href="/">{{ brand() }}</a>
     <nav aria-label="Main navigation">
-      {% for path, glyph, name in [('/', '◫', 'Security overview'), ('/intrusion', '◇', 'Intrusion detection'), ('/ml', '∿', 'ML analytics'), ('/security', '◈', 'Security events'), ('/telemetry', '⌁', 'Telemetry'), ('/history', '≡', 'Telemetry history'), ('/administration', '⊞', 'Administration')] %}
-      {% if path in ['/', '/telemetry', '/history'] or (path in ['/intrusion', '/ml', '/security'] and role != 'viewer') or (path == '/administration' and role == 'administrator') %}
+      {% for path, glyph, name in [('/', '◫', 'Security overview'), ('/secure-communication', '⬡', 'Secure Communication'), ('/intrusion', '◇', 'Intrusion detection'), ('/ml', '∿', 'ML analytics'), ('/security', '◈', 'Security events'), ('/telemetry', '⌁', 'Telemetry'), ('/history', '≡', 'Telemetry history'), ('/administration', '⊞', 'Administration')] %}
+      {% if path in ['/', '/telemetry', '/history'] or (path in ['/secure-communication', '/intrusion', '/ml', '/security'] and role != 'viewer') or (path == '/administration' and role == 'administrator') %}
       <a href="{{ path }}"{% if path == page %} aria-current="page"{% endif %}><span aria-hidden="true">{{ glyph }}</span>{{ name }}</a>
       {% endif %}
       {% endfor %}
@@ -65,11 +70,12 @@
   </aside>
   <div class="workspace">
     <header class="topbar">
+      {{ theme_toggle() }}
       <div class="account"><strong>{{ username }}</strong><span>{{ role|capitalize }}</span></div>
       <button id="logout" data-csrf="{{ csrf }}" type="button">Sign out</button>
     </header>
     <main id="main">
-      <div class="page-head{% if page == '/' %} page-head--security{% elif page == '/telemetry' %} page-head--flight{% endif %}">
+      <div class="page-head{% if page in ['/', '/secure-communication'] %} page-head--security{% elif page == '/telemetry' %} page-head--flight{% endif %}">
         <div>
           {% if page == '/' %}
           <h1>Security overview</h1><p>Monitor verified communication, threat activity, and detection health.</p>
@@ -83,6 +89,8 @@
           <div class="eyebrow">FLIGHT RECORDS</div><h1>Telemetry history</h1><p>Inspect stored observations by run and message type.</p>
           {% elif page == '/security' %}
           <h1>Security events</h1><p>Review recorded events, alerts, and incidents.</p>
+          {% elif page == '/secure-communication' %}
+          <h1>Secure Communication</h1><p>Inspect the gateway session, message verification, and intake decisions for each UAV.</p>
           {% else %}
           <div class="eyebrow">ACCESS CONTROL</div><h1>Administration</h1><p>Manage local accounts, simulated UAVs, and assignments.</p>
           {% endif %}
@@ -261,6 +269,8 @@
         <div class="section-head"><h2>Observations</h2><div class="pager"><button id="previous" type="button" disabled>Previous</button><span id="page-number">Page 1</span><button id="next" type="button" disabled>Next</button></div></div>
         <div id="history" class="table-wrap">Loading…</div>
       </section>
+      {% elif page == '/secure-communication' %}
+      {% include 'secure_communication.html' %}
       {% elif page == '/security' %}
       <section class="security-counts" aria-label="Alert counts by severity">
         {% for level in ['critical', 'warning', 'informational'] %}

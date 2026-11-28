@@ -33,6 +33,7 @@ from sentinel_uav.identity import (
 from sentinel_uav.ids import IdsMonitor
 from sentinel_uav.runtime import resolve_runtime_directory
 from sentinel_uav.secure.intake import IntakeServer
+from sentinel_uav.secure.lab import LabCheck, run_validation
 from sentinel_uav.secure.pki import browser_credentials, initialize_browser_https
 from sentinel_uav.telemetry.store import MAX_HISTORY_LIMIT
 
@@ -156,6 +157,7 @@ def create_app(
     database: ThreadPoolExecutor
     identity: Identity
     intake: IntakeServer
+    lab_task: asyncio.Task[dict[str, object]] | None = None
     ids = IdsMonitor(runtime, models_dir)
     ml_poll_failed = False
 
@@ -271,6 +273,7 @@ def create_app(
     @app.get("/ml", response_class=HTMLResponse)
     @app.get("/history", response_class=HTMLResponse)
     @app.get("/security", response_class=HTMLResponse)
+    @app.get("/secure-communication", response_class=HTMLResponse)
     @app.get("/administration", response_class=HTMLResponse)
     async def status_page(request: Request) -> Response:
         token = request.cookies.get(_COOKIE)
@@ -285,9 +288,10 @@ def create_app(
         if account is None and page != "/":
             return RedirectResponse("/", status_code=303)
         username, role = account or ("", "")
-        if (page in {"/security", "/intrusion", "/ml"} and role == "viewer") or (
-            page == "/administration" and role != "administrator"
-        ):
+        if (
+            page in {"/security", "/secure-communication", "/intrusion", "/ml"}
+            and role == "viewer"
+        ) or (page == "/administration" and role != "administrator"):
             raise HTTPException(403, "Access denied")
         uavs = (
             await call(lambda service: service.uav_status(token))
@@ -515,6 +519,31 @@ def create_app(
                 offset=offset,
             )
         )
+
+    @app.get("/api/uavs/{uav_id}/secure-communication")
+    async def secure_communication(token: _Session, uav_id: str) -> dict[str, object]:
+        return await call(
+            lambda service: service.secure_communication(
+                token, uav_id, intake.active_channels()
+            )
+        )
+
+    @app.get("/api/secure-communication/transport-events")
+    async def communication_transport_events(token: _Session) -> dict[str, object]:
+        return await call(lambda service: service.communication_transport_events(token))
+
+    @app.post("/api/secure-communication/lab/{check}")
+    async def communication_lab(token: _WriteSession, check: LabCheck) -> dict[str, object]:
+        nonlocal lab_task
+        await call(lambda service: service.authorize_communication_lab(token))
+        if lab_task is not None and not lab_task.done():
+            raise HTTPException(409, "A validation check is already running")
+        lab_task = asyncio.create_task(asyncio.to_thread(run_validation, check))
+        try:
+            return await asyncio.shield(lab_task)
+        except (OSError, EOFError, RuntimeError, ValueError, sqlite3.Error) as error:
+            _LOG.warning("Isolated communication validation failed: %s", type(error).__name__)
+            raise HTTPException(503, "The isolated validation check could not complete") from error
 
     @app.get("/api/alerts")
     async def alerts(

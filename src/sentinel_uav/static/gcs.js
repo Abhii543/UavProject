@@ -18,6 +18,7 @@ const historyPage = page === "/history";
 const flightPage = page === "/telemetry";
 const telemetryPage = flightPage || historyPage;
 const securityOverviewPage = page === "/";
+const communicationPage = page === "/secure-communication";
 const detectionPageSize = 25;
 let offset = 0;
 let pending;
@@ -816,29 +817,76 @@ async function history(id, signal) {
 }
 
 function incidentEditor(row, id) {
+  const statuses = {open: "Open", acknowledged: "Acknowledged", resolved: "Resolved"};
+  const record = element("div");
+  record.className = "incident-record";
+  const summary = element("div");
+  summary.className = "incident-summary";
+  const badge = element("span", statuses[row.status]);
+  badge.className = "pill";
+  badge.dataset.tone = {open: "warning", acknowledged: "informational", resolved: "good"}[row.status];
+  const preview = element("p", row.note || "No note yet");
+  preview.className = row.note ? "incident-note" : "incident-note muted";
+  const edit = element("button", "Edit");
+  edit.type = "button";
+  edit.id = "edit-incident-" + row.id;
+  edit.setAttribute("aria-label", "Edit incident " + row.id);
+  summary.append(badge, edit, preview);
+
   const form = element("form");
+  form.className = "incident-edit";
+  form.hidden = true;
+  const statusLabel = element("label", "Status");
   const status = element("select");
   status.setAttribute("aria-label", "Incident " + row.id + " status");
-  for (const value of ["open", "acknowledged", "resolved"]) status.add(new Option(value, value));
-  status.value = row.status;
-  const note = element("input");
+  for (const [value, label] of Object.entries(statuses)) status.add(new Option(label, value));
+  statusLabel.append(status);
+  const noteLabel = element("label", "Note");
+  const note = element("textarea");
   note.setAttribute("aria-label", "Incident " + row.id + " note");
-  note.placeholder = "Incident note";
   note.maxLength = 1000;
-  note.value = row.note;
-  const button = element("button", "Save");
-  form.append(status, note, button);
+  note.rows = 3;
+  noteLabel.append(note);
+  const controls = element("div");
+  controls.className = "incident-actions";
+  const save = element("button", "Save changes");
+  save.type = "submit";
+  save.className = "primary";
+  const cancel = element("button", "Cancel");
+  cancel.type = "button";
+  controls.append(save, cancel);
+  form.append(statusLabel, noteLabel, controls);
+
+  edit.addEventListener("click", () => {
+    status.value = row.status;
+    note.value = row.note ?? "";
+    summary.hidden = true;
+    form.hidden = false;
+    note.focus();
+  });
+  cancel.addEventListener("click", () => {
+    form.hidden = true;
+    summary.hidden = false;
+    edit.focus();
+  });
   form.addEventListener("submit", (event) => {
     event.preventDefault();
-    action(button, async () => {
-      await api(url("/api/incidents/" + row.id, {uav_id: id}), {
-        method: "PATCH", data: {status: status.value, note: note.value}
-      });
-      feedback("Incident saved.");
-      refresh();
+    if (save.disabled) return;
+    action(save, async () => {
+      const data = {status: status.value, note: note.value};
+      cancel.disabled = status.disabled = note.disabled = true;
+      try {
+        await api(url("/api/incidents/" + row.id, {uav_id: id}), {method: "PATCH", data});
+        feedback("Incident saved.");
+        await refresh();
+        byId(edit.id)?.focus();
+      } finally {
+        cancel.disabled = status.disabled = note.disabled = false;
+      }
     });
   });
-  return form;
+  record.append(summary, form);
+  return record;
 }
 
 async function security(id, signal) {
@@ -914,9 +962,108 @@ async function admin(id, signal) {
   suspend.textContent = devices[0].suspended ? "Resume UAV" : "Suspend UAV";
 }
 
+const communicationChecks = ["signing", "tls", "mtls", "replay", "sequence", "integrity",
+  "authorization", "position", "policy"];
+const communicationStates = {
+  active: ["Active", "good"],
+  verified: ["Verified", "good"],
+  rejected: ["Rejected", "critical"],
+  stale: ["Stale", "warning"],
+  unavailable: ["Unavailable", "warning"],
+  idle: ["Idle", ""],
+  not_applicable: ["Not applicable", ""]
+};
+const communicationProfiles = {
+  "sitl-signed": "Signed ArduCopter SITL",
+  "sitl-unsigned-dev": "Unsigned ArduCopter SITL (development)",
+  synthetic: "Synthetic observations (unsigned)"
+};
+const communicationEventColumns = [["Time (UTC)", "at_utc"], ["Reason", "reason"]];
+
+function communicationState(id, state) {
+  text(id, ...(communicationStates[state] ?? communicationStates.unavailable));
+}
+
+function drawCommunication(data, missingMessage) {
+  const run = data?.run;
+  const profile = run?.profile;
+  const configured = data?.configured_profiles.map((item) => communicationProfiles[item]);
+  text("comm-source", communicationProfiles[profile]
+    ?? (configured?.length ? "Configured · " + configured.join(", ")
+      : missingMessage || "No secure run recorded."));
+  text("comm-run", run?.run_id);
+  text("comm-gateway", run?.gateway_id);
+  text("comm-sampled", data?.sampled_at_utc);
+  communicationState("comm-connection", data?.connection);
+  for (const key of ["accepted", "verified", "rejected"]) text("comm-" + key, data?.counts[key]);
+
+  text("comm-signing-detail", profile === "synthetic"
+    ? "Synthetic observations contain no signed MAVLink frames."
+    : profile === "sitl-unsigned-dev"
+      ? "This development profile admits unsigned MAVLink frames."
+      : "Verifies the original signed MAVLink 2 frames.");
+  text("comm-integrity-detail", {
+    "sitl-signed": "Checks frame structure, MAVLink checksum and cryptographic signature.",
+    "sitl-unsigned-dev": "Checks frame structure and MAVLink checksum over the protected channel.",
+    synthetic: "Checks sample fields and types. TLS protects the gateway-to-backend payload in transit."
+  }[profile] ?? "Validation depends on the communication profile.");
+
+  for (const key of communicationChecks) {
+    const check = data?.checks[key];
+    communicationState("comm-" + key + "-state", check?.status);
+    const proof = byId("comm-" + key + "-proof");
+    const denial = byId("comm-" + key + "-denial");
+    if (key === "position") {
+      proof.textContent = check?.observed_at_utc ? "Observed " + check.observed_at_utc : "";
+      denial.textContent = check?.age_ms == null ? "" : check.age_ms < 0
+        ? "The observation timestamp is ahead of the backend clock."
+        : (check.age_ms / 1000).toFixed(1) + " s old · limit " + check.max_age_ms / 1000 + " s";
+      continue;
+    }
+    const transport = key === "tls" || key === "mtls";
+    proof.textContent = transport
+      ? check?.last_verified_at_utc ? "Handshake " + check.last_verified_at_utc : ""
+      : check ? check.verified + " accepted"
+        + (check.last_verified_at_utc ? " · latest evidence " + check.last_verified_at_utc : "") : "";
+    denial.textContent = !transport && check ? check.rejected + " rejected"
+      + (check.last_rejected_at_utc ? " · latest " + check.last_rejected_at_utc : "") : "";
+    if (data?.registration_denied && (key === "authorization" || key === "policy")) {
+      denial.textContent += " · run certificate is no longer authorized";
+    }
+  }
+  table("comm-observations", data?.observations ?? [], [
+    ["Observed (UTC)", "received_at_utc"], ["Sequence", "gateway_sequence"],
+    ["Message", "message_type"], ["MAVLink signing", (row) => row.authentication === "verified"
+      ? "Verified" : profile === "sitl-signed" ? "Unverified" : "Not applicable"]
+  ], missingMessage || "No observations committed for this run.");
+  table("comm-events", data?.events ?? [], communicationEventColumns,
+    missingMessage || "No events attributed to this run.");
+  table("comm-runs", data?.runs ?? [], [
+    ["Run ID", "run_id"], ["Source", (row) => communicationProfiles[row.profile]],
+    ["Gateway", "gateway_id"], ["Opened (UTC)", "started_at_utc"],
+    ["Closed (UTC)", "ended_at_utc"], ["Last sequence", "last_sequence"]
+  ], missingMessage || "No secure runs recorded for this UAV.");
+}
+
+async function secureCommunication(id, signal) {
+  const [data, system] = await Promise.all([
+    id ? api("/api/uavs/" + encodeURIComponent(id) + "/secure-communication", {signal}) : null,
+    role === "administrator" ? api("/api/secure-communication/transport-events", {signal}) : null
+  ]);
+  signal.throwIfAborted();
+  drawCommunication(data, id ? "" : "No UAV selected.");
+  if (system) {
+    text("comm-transport-count", system.rejected + " recorded",
+      system.rejected ? "warning" : "");
+    table("comm-transport-events", system.events, communicationEventColumns,
+      "No handshake failures recorded.");
+  }
+}
+
 const loaders = {
   "/": securityOverview, "/intrusion": intrusion, "/ml": analytics,
-  "/telemetry": telemetry, "/history": history, "/security": security, "/administration": admin
+  "/telemetry": telemetry, "/history": history, "/security": security, "/administration": admin,
+  "/secure-communication": secureCommunication
 };
 
 async function refresh() {
@@ -929,13 +1076,13 @@ async function refresh() {
   const controller = new AbortController();
   pending = controller;
   discardTelemetryResponse = false;
-  const timeout = telemetryPage || securityOverviewPage ? setTimeout(() => {
+  const timeout = telemetryPage || securityOverviewPage || communicationPage ? setTimeout(() => {
     controller.abort(new DOMException("Refresh timed out.", "TimeoutError"));
   }, 5000) : undefined;
   try {
     await loaders[page](uav?.value ?? "", controller.signal);
     controller.signal.throwIfAborted();
-    if ((telemetryPage || securityOverviewPage) && byId("feedback").dataset.error === "true") feedback();
+    if ((telemetryPage || securityOverviewPage || communicationPage) && byId("feedback").dataset.error === "true") feedback();
   } catch (error) {
     if (controller.signal.aborted ? controller.signal.reason?.name !== "TimeoutError" : error.name === "AbortError") return;
     if (flightPage) {
@@ -951,6 +1098,13 @@ async function refresh() {
     if (securityOverviewPage) {
       text("ids-connection", "Unknown", "warning");
       if (byId("ids-health")) text("ids-health", "Unknown", "warning");
+    }
+    if (communicationPage) {
+      drawCommunication(null, "Communication evidence unavailable.");
+      if (role === "administrator") {
+        text("comm-transport-count", "Unavailable", "warning");
+        text("comm-transport-events", "Handshake history unavailable.");
+      }
     }
     if (page === "/intrusion") text("detections", "Could not load communication assessments.");
     if (page === "/ml") {
@@ -1003,6 +1157,7 @@ uav?.addEventListener("change", () => {
   historyAnchor = undefined;
   feedback();
   if (flightPage) resetOverview("Loading…", "Loading telemetry…");
+  if (communicationPage) drawCommunication(null, "Loading communication evidence…");
   if (securityOverviewPage) {
     for (const id of ["ids-profile", "ids-gateways", "ids-accepted", "ids-verified", "ids-rejected",
       "ids-anomalies", "ids-open", "ids-critical", "ids-warning", "ids-informational"]) {
@@ -1157,8 +1312,32 @@ byId("suspend")?.addEventListener("click", (event) => {
   });
 });
 
+const labResults = new Map();
+byId("comm-lab")?.addEventListener("click", async (event) => {
+  const button = event.target.closest("button[data-check]");
+  if (!button || button.disabled) return;
+  const buttons = event.currentTarget.querySelectorAll("button");
+  for (const item of buttons) item.disabled = true;
+  text("comm-lab-status", "Running " + button.textContent.toLowerCase() + " check…");
+  try {
+    const result = await api("/api/secure-communication/lab/" + button.dataset.check, {method: "POST"});
+    labResults.set(result.check, {...result, label: button.textContent});
+    table("comm-lab-results", [...labResults.values()], [
+      ["Check", "label"], ["Result", (row) => row.passed ? "Passed" : "Unexpected outcome"],
+      ["Observed reason", "reason"], ["Committed", "accepted"], ["Rejected", "rejected"],
+      ["Time (UTC)", "at_utc"]
+    ], "No checks run on this page yet.");
+    text("comm-lab-status", result.passed ? "Expected rejection confirmed." : "Unexpected outcome.",
+      result.passed ? "good" : "warning");
+  } catch (error) {
+    if (error.name !== "AbortError") text("comm-lab-status", error.message, "warning");
+  } finally {
+    for (const item of buttons) item.disabled = false;
+  }
+});
+
 if (role) refresh();
-if (role && securityOverviewPage) {
+if (role && (securityOverviewPage || communicationPage)) {
   setInterval(() => {
     if (!document.hidden && !pending) refresh();
   }, 5000);

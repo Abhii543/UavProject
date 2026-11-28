@@ -10,6 +10,53 @@ ROOT = Path(__file__).resolve().parents[1]
 GCS_JS = ROOT / "src" / "sentinel_uav" / "static" / "gcs.js"
 
 
+@pytest.mark.parametrize(
+    ("saved_theme", "expected"),
+    [
+        (None, ["light", "false", "dark", "true", "dark", "light", "false", "light"]),
+        ("dark", ["dark", "true", "light", "false", "light", "dark", "true", "dark"]),
+        ("invalid", ["light", "false", "dark", "true", "dark", "light", "false", "light"]),
+        ("blocked", ["light", "false", "dark", "true", "blocked", "light", "false", "blocked"]),
+    ],
+)
+def test_theme_toggle_restores_and_saves_the_browser_preference(
+    saved_theme: str | None, expected: list[str]
+) -> None:
+    if shutil.which("node") is None:
+        pytest.skip("Node.js is required for GCS JavaScript regression tests")
+    theme_js = GCS_JS.with_name("theme.js")
+    script = """
+const fs = require("node:fs");
+let saved = JSON.parse(process.argv[2]);
+const blocked = saved === "blocked";
+const localStorage = {
+  getItem() { if (blocked) throw new Error("Storage blocked"); return saved; },
+  setItem(_, value) { if (blocked) throw new Error("Storage blocked"); saved = value; }
+};
+const button = new EventTarget();
+button.setAttribute = (_, value) => { button.pressed = value; };
+const document = new EventTarget();
+document.documentElement = {dataset: {}};
+document.getElementById = () => button;
+eval(fs.readFileSync(process.argv[1], "utf8"));
+const result = [document.documentElement.dataset.theme];
+document.dispatchEvent(new Event("DOMContentLoaded"));
+result.push(button.pressed);
+for (let click = 0; click < 2; click++) {
+  button.dispatchEvent(new Event("click"));
+  result.push(document.documentElement.dataset.theme, button.pressed, saved);
+}
+console.log(JSON.stringify(result));
+"""
+    result = subprocess.run(
+        ["node", "-e", script, str(theme_js), json.dumps(saved_theme)],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == expected
+
+
 def test_security_landing_preserves_telemetry_and_role_separation() -> None:
     env = Environment(
         loader=FileSystemLoader(ROOT / "src" / "sentinel_uav" / "templates"),
@@ -117,3 +164,66 @@ def test_replay_preserves_offline_known_and_predicted_labels() -> None:
     }
     assert match["confidence"] == "—"
     assert match["outcome"] == "Matches known label"
+
+
+def test_incident_edit_opens_on_demand_and_cancel_discards_draft() -> None:
+    if shutil.which("node") is None:
+        pytest.skip("Node.js is required for GCS JavaScript regression tests")
+    script = """
+const assert = require("node:assert/strict");
+const source = require("node:fs").readFileSync(process.argv[1], "utf8");
+const start = source.indexOf("function incidentEditor");
+const end = source.indexOf("async function security", start);
+class Control extends EventTarget {
+  constructor(tag, textContent) {
+    super();
+    Object.assign(this, {tag, textContent, hidden: false, children: [], dataset: {}});
+  }
+  append(...children) { this.children.push(...children); }
+  add() {}
+  focus() {}
+  setAttribute() {}
+  find(test) {
+    if (test(this)) return this;
+    return this.children.map((child) => child.find(test)).find(Boolean);
+  }
+}
+const element = (tag, text) => new Control(tag, text);
+const byId = () => null;
+const Option = class {};
+const url = (path) => path;
+const writes = [];
+const api = async (path, options) => writes.push([path, options]);
+const feedback = () => {};
+const refresh = async () => {};
+let saved;
+const action = (_, task) => { saved = task(); };
+const render = eval(source.slice(start, end) + "\\nincidentEditor");
+const record = render({id: 2, status: "open", note: "Original note"}, "sitl-copter");
+const form = record.find((node) => node.tag === "form");
+const button = (text) => record.find((node) => node.tag === "button" && node.textContent === text);
+const click = (node) => node.dispatchEvent(new Event("click"));
+assert.equal(form.hidden, true, "saved incidents should start in read mode");
+click(button("Edit"));
+assert.equal(form.hidden, false);
+const note = form.find((node) => node.tag === "textarea");
+const status = form.find((node) => node.tag === "select");
+note.value = "Discard me";
+status.value = "resolved";
+click(button("Cancel"));
+assert.equal(form.hidden, true);
+assert.equal(writes.length, 0);
+click(button("Edit"));
+assert.equal(note.value, "Original note");
+assert.equal(status.value, "open");
+note.value = "Updated note";
+status.value = "acknowledged";
+form.dispatchEvent(new Event("submit"));
+saved.then(() => assert.deepEqual(writes, [["/api/incidents/2", {
+  method: "PATCH", data: {status: "acknowledged", note: "Updated note"}
+}]]));
+"""
+    result = subprocess.run(
+        ["node", "-e", script, str(GCS_JS)], capture_output=True, text=True
+    )
+    assert result.returncode == 0, result.stderr

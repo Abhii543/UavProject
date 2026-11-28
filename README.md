@@ -77,6 +77,24 @@ Setup trains the bundled synthetic Isolation Forest baseline once and reuses com
 
 UAVIDS-2025 replay uses the locally trained Random Forest and needs an audited local CSV, which is obtained separately. The anomaly model for signed SITL requires matching signed training data and a compatible artifact. The synthetic model covers the cybersecurity profile. [Dataset provenance and access](docs/MAJOR_DATASETS.md)
 
+### Enable live ML scoring for signed SITL
+
+Use completed, known-normal ArduCopter runs from **Telemetry history**. Choose separate runs for fitting, calibration, and evaluation. The trainer uses verified signed receipts and stores the model in your private model directory.
+
+```bash
+read -r -p 'Fit run IDs, separated by spaces: ' -a fit
+read -r -p 'Calibration run IDs, separated by spaces: ' -a calibration
+read -r -p 'Evaluation run IDs, separated by spaces: ' -a holdout
+.venv-sentinel-linux/bin/python scripts/train_signed_ids.py \
+  --source-runtime "$HOME/.local/state/sentinel-uav/portable-sitl" \
+  --output "$HOME/.local/state/sentinel-uav/portable-models" \
+  --fit-run "${fit[@]}" --calibration-run "${calibration[@]}" --holdout-run "${holdout[@]}"
+```
+
+After landing and exiting the flight menu, run `bash scripts/restart.sh sitl` to load the model. Allow about a minute of fresh signed telemetry for the first assessment. [Local signed-model evidence](docs/validation/PORTABLE_DEPLOYMENT.md#local-signed-model-follow-up)
+
+### Enable recorded dataset replay
+
 To add dataset replay after setup, run the existing benchmark once with your CSV. Its outputs will appear in **ML analytics**. The following examples use the default portable model directory.
 
 ```bash

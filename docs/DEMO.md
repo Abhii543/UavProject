@@ -56,6 +56,14 @@ Follow the [one-time Windows HTTPS setup](BROWSER_HTTPS.md) to verify the public
 
 Open [the GCS](https://127.0.0.1:8443/) and sign in. On Overview, confirm **Connected**, **Fresh**, **ArduPilot SITL**, **Verified MAVLink signature**, and **Accepted via TLS 1.3 mTLS**. The chart and observation timestamp update automatically. A fresh simulator should start around 100% and 12.6 V.
 
+### Demonstrate secure communication
+
+Open **Secure Communication** as an administrator or an operator assigned to the UAV. The page shows an active secure run when one is available and the latest recorded secure run otherwise. For signed ArduCopter SITL, confirm **TLS 1.3** is active, **mutual TLS** is verified, and the MAVLink signature count advances. For a synthetic gateway, confirm **Synthetic observations (unsigned)**, **Not applicable** for MAVLink signing, and zero verified signatures. The same synthetic session can still provide TLS, certificate, gateway-envelope, and sample-validation evidence.
+
+The totals cover retained receipts and rejections attributed to the displayed run. A retransmission that receives a duplicate acknowledgement adds neither a receipt nor a rejection. Rejections can affect several indicators. Times use UTC. A TLS or mTLS badge describes the current session, while verification timestamps on other checks can describe retained observations. Position becomes stale after 15 seconds, based on the backend clock and the latest committed position with coordinates. An exact timestamp comparison between a gateway observation and a backend event can be affected by clock skew.
+
+Administrators can inspect system-wide handshake failures and use **Security Validation Lab**. Run the four checks and confirm each expected reason appears. They are `tls_handshake_failed`, `signature_required`, `signing_replay`, and `stale_record`. The replay check commits its first record and rejects the repeated signing timestamp in a new envelope. The other checks commit zero records. Each check uses a fresh temporary database, credentials, fixtures, and an ephemeral loopback listener. Results are displayed for the current page visit. The active UAV's history and counters receive no lab records.
+
 If the battery is unexpected, run `param show BATT_*` and `param show SIM_BATT*` in MAVProxy. Compare with the [signed demo battery defaults](../src/sentinel_uav/secure/sitl-battery.parm). ArduPilot gives parameters saved in EEPROM priority over default files. If the existing lab has battery overrides, use a separately provisioned demo runtime with the checked-in defaults. Keep the existing EEPROM and history.
 
 ## 4. Fly the local demonstration
