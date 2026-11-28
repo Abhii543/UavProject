@@ -53,9 +53,13 @@ def provision_sitl(runtime_dir: Path, registration: Registration, key: bytes) ->
         expected = (
             Path.home() / "src" / "ardupilot" / "build" / "sitl" / "bin" / "arducopter"
         )
+        configured = os.environ.get("SENTINEL_SITL_PROVISION_BINARY")
+        if configured:
+            expected = Path(configured)
         if (
             pid <= 0
             or peer_uid != uid
+            or not expected.is_absolute()
             or Path(f"/proc/{pid}/exe").resolve(strict=True)
             != expected.resolve(strict=True)
         ):

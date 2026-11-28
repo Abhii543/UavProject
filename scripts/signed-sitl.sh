@@ -4,31 +4,61 @@ umask 077
 
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 state="${SENTINEL_RUNTIME_DIR:-$HOME/.local/state/sentinel-uav/handover-signed}"
-ap="$HOME/src/ardupilot"
-ap_python="$HOME/venv-ardupilot/bin/python"
-cache="$HOME/.cache/sentinel-uav"
+sitl_home=${SENTINEL_SITL_HOME:-}
+ap=${SENTINEL_ARDUPILOT_DIR:-${sitl_home:+$sitl_home/ardupilot}}
+ap=${ap:-$HOME/src/ardupilot}
+ap_python=${SENTINEL_ARDUPILOT_PYTHON:-${sitl_home:+$sitl_home/venv/bin/python}}
+ap_python=${ap_python:-$HOME/venv-ardupilot/bin/python}
+cache=${SENTINEL_SITL_CACHE:-${sitl_home:+$sitl_home/cache}}
+cache=${cache:-$HOME/.cache/sentinel-uav}
+https_port=${SENTINEL_HTTPS_PORT:-8443}
+intake_port=${SENTINEL_INTAKE_PORT:-9443}
+for port in "$https_port" "$intake_port"; do
+    if [[ ! $port =~ ^[0-9]{1,5}$ ]] || ((10#$port < 1 || 10#$port > 65535)); then
+        echo "SENTINEL_HTTPS_PORT and SENTINEL_INTAKE_PORT must be valid TCP ports." >&2
+        exit 1
+    fi
+done
+https_port=$((10#$https_port))
+intake_port=$((10#$intake_port))
+if ((https_port == intake_port)); then
+    echo "SENTINEL_HTTPS_PORT and SENTINEL_INTAKE_PORT must differ." >&2
+    exit 1
+fi
 revision=6034266b5abffd36fb4b89f0bf61fb6db8aed85d
 patch="$repo/docs/sitl-signing-clock.patch"
 battery="$repo/src/sentinel_uav/secure/sitl-battery.parm"
+stock="$ap/build/sitl/bin/arducopter"
 patch_digest=$(tr -d '\r' < "$patch" | sha256sum | cut -d' ' -f1)
 binary="arducopter-sentinel-$patch_digest"
 export PATH="$HOME/.local/bin:$PATH"
 
+app=("${SENTINEL_APP_PYTHON:-uv}")
+if [[ -z ${SENTINEL_APP_PYTHON:-} ]]; then
+    app+=(run --locked)
+    if [[ -n ${SENTINEL_MODELS_DIR:-} ]]; then app+=(--extra ml); fi
+    app+=(python)
+fi
+
 check_revision() {
-    if [[ $(git -C "$ap" rev-parse HEAD) != "$revision" ]]; then
-        echo "The signed SITL demo requires ArduPilot $revision." >&2
+    if [[ $(git -C "$ap" rev-parse HEAD 2>/dev/null) != "$revision" ]]; then
+        echo "ArduPilot $revision is required at $ap. Run bash scripts/setup.sh sitl." >&2
         exit 1
     fi
 }
 
 check_tools() {
     local tool
-    for tool in git sha256sum tr cut cmp flock mkdir cp mv install mktemp ss uv; do
+    for tool in git sha256sum tr cut cmp flock mkdir cp mv install mktemp ss; do
         if ! command -v "$tool" >/dev/null 2>&1; then
             echo "Missing required tool: $tool" >&2
             exit 1
         fi
     done
+    if ! command -v "${app[0]}" >/dev/null 2>&1; then
+        echo "Missing application runner: ${app[0]}. Run bash scripts/setup.sh sitl." >&2
+        exit 1
+    fi
     if [[ ! -x $ap_python ]]; then
         echo "Missing ArduPilot Python interpreter: $ap_python" >&2
         exit 1
@@ -49,7 +79,8 @@ check_binary() {
 }
 
 listeners() {
-    ss -H -lntup '( sport = :8443 or sport = :9443 or sport = :14550 or sport = :14551 )'
+    ss -H -lntp "( sport = :$https_port or sport = :$intake_port )"
+    ss -H -lnup '( sport = :14550 or sport = :14551 )'
 }
 
 status() {
@@ -95,7 +126,17 @@ claim_service() {
 
 require_runtime() {
     if [[ $state != /* || ! -f "$state/sentinel.sqlite3" ]]; then
-        echo "Signed lab missing at $state. See docs/DEMO.md to provision it." >&2
+        echo "Signed lab missing at $state. Run bash scripts/setup.sh sitl." >&2
+        exit 1
+    fi
+}
+
+claim_simulator() {
+    claim_service simulator
+    cd "$state/sitl"
+    exec 7>launcher.lock
+    if ! flock -n 7; then
+        echo "The simulator runtime is already in use." >&2
         exit 1
     fi
 }
@@ -117,6 +158,12 @@ Then run: $launcher stop
 Restart: run stop, verify ports are free, then repeat the four commands.
 EOF
 }
+
+# The setup script sources these settings and checks so the launcher and setup
+# always use the same revision, paths and signing-build checksum.
+if [[ ${BASH_SOURCE[0]} != "$0" ]]; then
+    return
+fi
 
 case "${1:-}" in
     start)
@@ -152,7 +199,6 @@ case "${1:-}" in
             echo "$cache/$binary"
             exit 0
         fi
-        stock=build/sitl/bin/arducopter
         files=(libraries/AP_RTC/AP_RTC.cpp libraries/GCS_MAVLink/GCS_MAVLink.cpp)
         if [[ -n $(git status --porcelain -- "${files[@]}") || ! -x $stock ]]; then
             echo "The pinned stock executable and clean signing sources are required." >&2
@@ -174,7 +220,7 @@ case "${1:-}" in
         trap 'exit 143' TERM
         mv -- "$stock" "$work/stock"
         git apply <(tr -d '\r' < "$patch")
-        "$ap_python" ./waf copter -j 3
+        PATH="${ap_python%/*}:$PATH" "$ap_python" ./waf copter -j 3
         if cmp -s "$stock" "$work/stock"; then
             echo "The build did not produce a patched executable." >&2
             exit 1
@@ -185,30 +231,27 @@ case "${1:-}" in
         ;;
     backend)
         require_runtime
-        claim_service backend -lntp '( sport = :8443 or sport = :9443 )'
+        claim_service backend -lntp "( sport = :$https_port or sport = :$intake_port )"
         cd "$repo"
-        exec uv run --locked python -m sentinel_uav.backend serve --runtime-dir "$state"
+        models=()
+        if [[ -n ${SENTINEL_MODELS_DIR:-} ]]; then models=(--models-dir "$SENTINEL_MODELS_DIR"); fi
+        exec "${app[@]}" -m sentinel_uav.backend serve --runtime-dir "$state" \
+            --port "$https_port" --intake-port "$intake_port" "${models[@]}"
         ;;
     simulator)
         require_runtime
-        claim_service simulator
+        claim_simulator
         check_revision
         if ! check_binary; then
             echo "Run bash scripts/signed-sitl.sh build to install the signing-clock build." >&2
             exit 1
         fi
         if [[ ! -s "$state/sitl/eeprom.bin" || ! -f "$state/sitl/phase3.parm" ]]; then
-            echo "Simulator signing state is missing. See docs/DEMO.md to provision it." >&2
+            echo "Simulator signing state is missing. Run bash scripts/setup.sh sitl." >&2
             exit 1
         fi
         if [[ $state == *,* || $repo == *,* ]]; then
             echo "ArduCopter defaults paths cannot contain commas." >&2
-            exit 1
-        fi
-        cd "$state/sitl"
-        exec 7>launcher.lock
-        if ! flock -n 7; then
-            echo "The simulator runtime is already in use." >&2
             exit 1
         fi
         if [[ -f $state/sitl/ArduCopter.log ]]; then
@@ -225,17 +268,18 @@ case "${1:-}" in
         require_runtime
         claim_service gateway -lnup '( sport = :14550 )'
         cd "$repo"
-        exec uv run --locked python -m sentinel_uav.secure gateway --runtime-dir "$state" --profile sitl-signed
+        exec "${app[@]}" -m sentinel_uav.secure gateway --runtime-dir "$state" \
+            --profile sitl-signed --intake-port "$intake_port"
         ;;
-    console)
+    console|flight)
         require_runtime
         claim_service console -lnup '( sport = :14551 )'
         logs=$(mktemp -d "$state/mavproxy.XXXXXX")
         cd "$logs"
-        exec "$ap_python" "$repo/scripts/sentinel_signing.py" "$state"
+        exec "$ap_python" "$repo/scripts/sentinel_signing.py" "$state" "$1"
         ;;
     *)
-        echo "Usage: bash scripts/signed-sitl.sh {start|status|stop|build|backend|simulator|gateway|console}" >&2
+        echo "Usage: bash scripts/signed-sitl.sh {start|status|stop|build|backend|simulator|gateway|console|flight}" >&2
         exit 2
         ;;
 esac

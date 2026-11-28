@@ -2,6 +2,33 @@
 
 The website uses a browser-only CA. The gateway uses a separate TLS 1.3 mTLS CA. Keep all CA and server keys in the private Ubuntu runtime. For Windows, transfer only the public browser CA (ca.pem) and its signed revocation list (browser-ca.crl).
 
+## Trust a portable runtime
+
+The portable setup commands create the public CA and signed CRL and print their paths and SHA-256 file hashes. Each lab has its own browser CA. Compare the hashes before import. Use the certificate manager for the browser and account that will open the GCS.
+
+On native Windows, choose the browser PKI directory printed by setup. When the backend runs under WSL, translate that Linux directory with `wslpath -w` in Ubuntu and paste the result. Import only the two public files. The following commands change the certificate stores for the current Windows account. Run them after verifying the hashes and approving local trust.
+
+```powershell
+$pki = Read-Host 'Path to the browser-pki directory printed by setup'
+$ca = Join-Path $pki 'ca.pem'
+$crl = Join-Path $pki 'browser-ca.crl'
+Get-FileHash -Algorithm SHA256 -LiteralPath $ca,$crl
+# Compare the hashes to setup output before running the two import commands.
+certutil.exe -user -addstore Root $ca
+certutil.exe -user -addstore CA $crl
+curl.exe --fail --silent --show-error --output NUL https://127.0.0.1:8443/
+```
+
+On Ubuntu, import the checked public CA into your browser's certificate authorities and use your browser's approved local revocation-list procedure where required. The command-line verification below checks the enrolled CA and CRL without changing your machine's trust configuration. Run it after startup.
+
+```bash
+read -r -p 'Path to the browser-pki directory printed by setup: ' pki
+sha256sum "$pki/ca.pem" "$pki/browser-ca.crl"
+openssl crl -inform DER -in "$pki/browser-ca.crl" -CAfile "$pki/ca.pem" -verify -noout
+curl --fail --silent --show-error --output /dev/null --cacert "$pki/ca.pem" \
+  --crlfile <(openssl crl -inform DER -in "$pki/browser-ca.crl") https://127.0.0.1:8443/
+```
+
 ## One-time Windows trust and revocation setup
 
 In Ubuntu, identify the public files and their checksums.

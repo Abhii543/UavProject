@@ -1,5 +1,8 @@
 .omx/
 .venv/
+/.venv-sentinel-linux/
+/.venv-sentinel-windows/
+/.sentinel-tools/
 .uv-cache/
 __pycache__/
 .pytest_cache/
@@ -20,4 +23,9 @@ dist/
 *.key
 *.p12
 *.pfx
+*.crl
+*.joblib
+eeprom.bin
+*.tlog
+*.tlog.raw
 *.log
